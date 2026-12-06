@@ -40,7 +40,7 @@ export const STANDALONE_WORKLOADS: StandaloneSpec[] = [
   { name: 'reports-db', kind: 'rds-instance', state: 'FAILED', backends: [{ kind: 'rds', id: 'reports-db', class: 'db.t4g.medium' }] },
   { name: 'analytics', kind: 'rds-cluster', state: 'AWAKE', missing: true, backends: [{ kind: 'rds', id: 'analytics', class: 'db.r6g.large' }] },
 ];
-// Google Cloud's (plan 5), on the demo's router of 0.42.0 in dormeto-dev: a VM with its own Cloud Monitoring metric, a managed
+// Google Cloud's (plan 5), on the demo's router of 0.45.0 in dormeto-dev: a VM with its own Cloud Monitoring metric, a managed
 // instance group asleep by its schedule, a Cloud SQL instance asleep on its connections, a VM whose wake timed out (retried), a
 // Cloud SQL instance whose start Google refused for the tag (the kept permission failure, retried until it succeeds or napped).
 export const GOOGLE_STANDALONE_WORKLOADS: StandaloneSpec[] = [

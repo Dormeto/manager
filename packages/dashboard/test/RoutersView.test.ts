@@ -497,6 +497,15 @@ describe('Routers view', () => {
       wrapper.unmount();
     });
 
+    // An upgrade the router left unfinished: the API offers it to the version the router already runs.
+    it('offers Upgrade to a router at the verdict\'s version: it reads possible and to, and compares nothing', async () => {
+      withGoogle = true;
+      googleVerdict = { possible: true, to: '0.40.0' };
+      const wrapper = await mountView();
+      expect(versionCell(wrapper).find(`button[aria-label="Upgrade ${GOOGLE} to 0.40.0"]`).exists()).toBe(true);
+      wrapper.unmount();
+    });
+
     it('starts the upgrade as an AWS router\'s: the same operation, a toast naming the verdict\'s version, the icon animated at once', async () => {
       withGoogle = true;
       googleVerdict = { possible: true, to: '0.45.0' };

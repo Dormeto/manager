@@ -32,6 +32,10 @@ export interface InstalledRouter {
   cloud?: 'gcp'; // a Google Cloud router (Google Cloud design §3): `account` is its project, `controller` its URL, `onboarder` empty
   installedAt: string;
   uninstalling?: boolean; // an uninstall runs: no new onboarding
+  // A Google Cloud router's upgrade to this version by the manager ended failed or did not end (router upgrade design
+  // 2026-12-06 §6): the router may run the version with its upgrade unfinished, so the routers' views ask it instead of
+  // reading it up to date. Cleared when an upgrade ends done, and when the router's last upgrade no longer reads failed for it.
+  upgradeUnfinished?: string;
   // The EKS clusters of its account and region, as its last check found them (R10.5: the router's view).
   clusters?: { name: string; reachable: boolean; allowed: boolean; missing: string[]; reason?: string; via?: 'direct' | 'proxy'; proxy?: { name: string; version: string | null }; checkedAt: string }[];
   // The Kubernetes proxies the manager made for its clusters whose endpoint is private (R10.6): what their removals delete.

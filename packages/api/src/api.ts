@@ -1280,15 +1280,37 @@ export function createApi({
   function upgradeView(identity: Identity, router: Router, version: string | null | undefined, answer?: GoogleUpgradeAnswer | null): { upgrade?: GoogleUpgradeVerdict & { last?: unknown } } | 'ask' {
     if (cloudOfRouter(router) !== 'gcp') return {};
     const found = answer === undefined ? upgradeKept.get(upgradeKey(router)) : undefined;
-    const kept = found && now() - found.at < UPGRADE_KEPT_MS ? found : undefined;
+    // Kept a minute, unless the manager's record of the router is later (an install or upgrade since: what was kept is of
+    // the router before it).
+    const kept = found && now() - found.at < UPGRADE_KEPT_MS && !(Date.parse(router.installed?.at ?? '') > found.at) ? found : undefined;
     const known = answer !== undefined ? answer : kept && !kept.failed ? kept.answer : undefined;
     const running = (kept && !kept.failed ? kept.version : null) ?? version ?? '';
     const view = (verdict: GoogleUpgradeVerdict) => ({ upgrade: { ...verdict, ...lastUpgrade(identity, known) } });
     if (known !== undefined) return view(upgradeVerdict(router, running, known));
     const alone = upgradeVerdict(router, running, null);
-    // No release, or up to date: no call. Before the upgrade action (or the manager's calls): it has no such answer.
-    if (alone.possible || alone.reason !== 'too-old' || below(running, GOOGLE_UPGRADE_MINIMUM)) return view(alone);
+    // No release: no call. Before the upgrade action (or the manager's calls): it has no such answer.
+    if (alone.possible || alone.reason === 'no-release' || (alone.reason === 'too-old' && below(running, GOOGLE_UPGRADE_MINIMUM))) return view(alone);
+    // Up to date: no call either, unless its record is marked with an unfinished upgrade to the release (the operations'
+    // `upgrade` step ended failed): the router says whether it finishes it. One that does not answer reads up to date.
+    if (alone.reason === 'up-to-date') return router.upgradeUnfinished === googlePin.version && !kept?.failed ? 'ask' : view(alone);
     return kept?.failed ? {} : 'ask';
+  }
+  // The mark of an unfinished upgrade leaves the router's record once the router's answer no longer reads its last upgrade
+  // failed for that version (it was finished, or another install replaced it): its rows are then decided without a call.
+  async function settleUnfinished(router: Router, answer: GoogleUpgradeAnswer | null): Promise<void> {
+    const mark = router.upgradeUnfinished;
+    const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
+    if (!mark || !google?.routers || (typeof last === 'object' && last?.state === 'failed' && last.version === mark)) return;
+    try {
+      const stored = (await google.routers.list()).find((r) => r.account === accountOfRouter(router) && r.region === router.region);
+      if (stored?.upgradeUnfinished === mark) {
+        const { upgradeUnfinished: _mark, ...rest } = stored;
+        await google.routers.put(rest);
+      }
+      delete router.upgradeUnfinished;
+    } catch (err) {
+      console.warn(JSON.stringify({ level: 'warn', event: 'RouterMarkNotCleared', router: router.name, error: (err as Error).message }));
+    }
   }
   // The same, without asking: nothing when the router must be asked.
   const upgradeKnown = (identity: Identity, router: Router, version: string | null | undefined, answer?: GoogleUpgradeAnswer | null) => {
@@ -1300,7 +1322,9 @@ export function createApi({
   async function askUpgrade(router: Router): Promise<{ answer: GoogleUpgradeAnswer | null; version: string | null }> {
     try {
       const info = await invoke(router, { action: 'router' }) as { router?: { version?: unknown } } | null;
-      return { answer: keepUpgrade(router, info), version: typeof info?.router?.version === 'string' ? info.router.version : null };
+      const answer = keepUpgrade(router, info);
+      await settleUnfinished(router, answer);
+      return { answer, version: typeof info?.router?.version === 'string' ? info.router.version : null };
     } catch (err) {
       if (err instanceof RouterError && err.refusal === 'router_too_old') return { answer: null, version: null };
       upgradeKept.set(upgradeKey(router), { at: now(), failed: true });
@@ -1805,7 +1829,8 @@ export function createApi({
       const upgradeOf = (router: Router, version: string | null) => {
         const at = asked.indexOf(router);
         const result = at < 0 ? undefined : answers[silent.length + at]!;
-        if (result?.status === 'rejected') return {};
+        // It did not answer (kept so): no verdict, or up to date for a router asked for its mark alone.
+        if (result?.status === 'rejected') return upgradeKnown(identity, router, version);
         if (!result) return upgradeKnown(identity, router, version);
         // The version it has just answered, not its older report's (upgraded with the CLI since).
         const said = result.value as Awaited<ReturnType<typeof askUpgrade>>;
@@ -1841,7 +1866,9 @@ export function createApi({
           : details?.configuration;
         const description = await descriptionOf({ kind: 'router', account: accountOfRouter(router), region: router.region });
         // A Google Cloud router's own `upgrade` answer gives way to the verdict made of it.
-        const upgrade = router.cloud === 'gcp' ? upgradeKnown(identity, router, (details as { router?: { version?: string } } | null)?.router?.version, keepUpgrade(router, details)) : {};
+        const answered = router.cloud === 'gcp' ? keepUpgrade(router, details) : null;
+        if (router.cloud === 'gcp') await settleUnfinished(router, answered);
+        const upgrade = router.cloud === 'gcp' ? upgradeKnown(identity, router, (details as { router?: { version?: string } } | null)?.router?.version, answered) : {};
         return reply(200, { ...where(router), ...details, ...upgrade, ...(configuration ? { configuration } : {}), ...description });
       }
       if (method === 'GET' && b === 'description' && !action) return reply(200, await storedDescription({ kind: 'router', account: accountOfRouter(router), region: router.region }));

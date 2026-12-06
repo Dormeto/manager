@@ -584,6 +584,10 @@ describe('a Google Cloud router', () => {
         expect(card.text()).not.toContain('installed, upgraded and uninstalled with the Dormeto CLI');
         expect(card.find('[data-test="gcp-upgrade"]').text()).toBe('The manager upgrades this router: Upgrade, beside its version.');
         expect(card.find('[data-test="gcp-uninstall"]').exists()).toBe(true);
+        // No CLI upgrade under it: the install command is the reinstall of the version it runs, not the release's.
+        expect(card.text()).not.toMatch(/Upgrade to /);
+        expect(card.text()).toContain('Reinstall the version it runs');
+        expect(card.find('[data-test="gcp-install"]').text()).toBe('dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.44.0');
         calls.length = 0;
         await upgrade.trigger('click');
         await flushPromises();
@@ -591,10 +595,15 @@ describe('a Google Cloud router', () => {
       });
     });
 
-    it('offers no Upgrade to a viewer', async () => {
+    it('offers no Upgrade to a viewer, who reads that an administrator upgrades it from the manager, with no CLI upgrade command', async () => {
       await withVerdict({ possible: true, to: '0.45.0' }, (wrapper) => {
         expect(wrapper.find('[aria-label^="Upgrade "]').exists()).toBe(false);
-        expect(wrapper.find('[data-test="gcp-upgrade"]').exists()).toBe(false);
+        const card = wrapper.find('[data-test="gcp-router"]');
+        expect(card.find('[data-test="gcp-upgrade"]').text()).toBe('An administrator upgrades this router from the manager.');
+        expect(card.text()).not.toContain('installed, upgraded and uninstalled with the Dormeto CLI');
+        expect(card.text()).toContain('A Google Cloud router is installed and uninstalled with the Dormeto CLI');
+        expect(card.text()).not.toMatch(/Upgrade to /);
+        expect(card.find('[data-test="gcp-install"]').text()).not.toContain('0.45.0');
       }, 'viewer');
     });
 

@@ -27,10 +27,11 @@ type Last = { state: string; step?: string; error?: string; version?: string; st
 // The router, as its actions answer (router gcp/src/actions.mjs, upgrade.mjs): `router` with its version and `upgrade`
 // (`routerFails`: that call throws); `upgrade` taken (its upgrade then runs, started now) unless `send` throws; `op: get`
 // its last upgrade (`last` at first), which `gets` plays in order once a request was sent (its last entry stays; an Error
-// is thrown, as a controller being replaced answers). A router before the action (`upgrade: null`) refuses it.
+// is thrown, as a controller being replaced answers; `getFails`: that read throws). A router before the action
+// (`upgrade: null`) refuses it.
 function setup({ pin = PIN as GooglePinFile, upgrade = { allowed: true, image: 'dormeto', access: 'acc-1' } as Record<string, unknown> | null, version = '0.44.0', routerVersion = '0.45.0',
   gets = [{ state: 'running', step: 'queued' }, { state: 'running', step: 'waker' }, { state: 'running', step: 'controller' }, { state: 'done', step: 'done' }] as (Last | Error)[],
-  send = undefined as undefined | ((n: number) => void), registered = INSTALLED as InstalledRouter, last = { state: 'none' } as Last, routerFails = (() => false) as (n: number) => boolean } = {}) {
+  send = undefined as undefined | ((n: number) => void), registered = INSTALLED as InstalledRouter, last = { state: 'none' } as Last, routerFails = (() => false) as (n: number) => boolean, getFails = (() => false) as (n: number) => boolean } = {}) {
   let now = T0;
   let ids = 0;
   const records = createRecords({ dynamo: fakeDynamo(), table: 't', now: () => now });
@@ -48,6 +49,7 @@ function setup({ pin = PIN as GooglePinFile, upgrade = { allowed: true, image: '
     if (payload.action !== 'upgrade') throw new Error(`unexpected action: ${payload.action}`);
     if (!upgrade) throw refused('unsupported', 'unknown action: upgrade');
     if (payload.op === 'get') {
+      if (getFails(calls.filter((c) => c.action === 'upgrade' && c.op === 'get').length)) throw new Error('no answer within 10000 ms');
       if (!sends()) return router.last;
       const next = queue.length > 1 ? queue.shift()! : queue[0]!;
       if (next instanceof Error) throw next;
@@ -151,7 +153,8 @@ describe('upgrading a Google Cloud router', () => {
     expect(await s.stepsOf(op.id)).toEqual([
       ['find router', 'done', 'router dmtr-europe-west2 0.44.0'], ['lock router', 'done', undefined], ['upgrade', 'failed', 'revision dmtr-europe-west2-waker-00012 did not start'], ['verify router', 'pending', undefined],
     ]);
-    expect(await s.records.getRouter(PROJECT, REGION)).toEqual(INSTALLED);
+    // The version as it was, and the mark of an upgrade that did not end well.
+    expect(await s.records.getRouter(PROJECT, REGION)).toEqual({ ...INSTALLED, upgradeUnfinished: '0.45.0' });
     expect(await s.lockFree()).toBe(true);
   });
 
@@ -304,7 +307,8 @@ describe('upgrading a Google Cloud router', () => {
     expect((await s.records.getOperation(op.id))!.error).toBe('upgrade: revision dmtr-europe-west2-waker-00012 did not start');
     expect(s.sent()).toHaveLength(1);
     expect(await s.lockFree()).toBe(true);
-    expect(await s.records.getRouter(PROJECT, REGION)).toEqual(INSTALLED);
+    // The version as it was, and the mark of an upgrade that did not end well.
+    expect(await s.records.getRouter(PROJECT, REGION)).toEqual({ ...INSTALLED, upgradeUnfinished: '0.45.0' });
   });
 
   it('asks again over a failure from before the operation, and finishes an upgrade the router left unfinished at the release\'s version', async () => {
@@ -376,6 +380,66 @@ describe('upgrading a Google Cloud router', () => {
     expect((await s.stepsOf(op.id)).slice(2)).toEqual([['upgrade', 'done', 'router 0.45.0'], ['verify router', 'failed', 'no answer within 10000 ms']]);
     expect(await s.records.getRouter(PROJECT, REGION)).toMatchObject({ version: '0.45.0', build: 'b45' });
     expect(await s.lockFree()).toBe(true);
+  });
+
+  it('does not send a second request over its own failure read from the router\'s details, when the read of its upgrade failed', async () => {
+    const s = setup({ gets: [{ state: 'failed', step: 'controller', error: 'revision dmtr-europe-west2-controller-00031 did not start' }], getFails: (n) => n === 3 });
+    const op = await s.create();
+    await s.engine.next(op.id);
+    await s.engine.next(op.id);
+    const before = (await s.records.getOperation(op.id))!;
+    s.advance(1000);
+    // The request taken; its upgrade fails (read once by the step, whose record is then lost).
+    await s.engine.next(op.id);
+    await s.engine.next(op.id).catch(() => {});
+    await s.records.putOperation(before);
+    await s.records.putRouter(INSTALLED);
+    // Run again: the read of the upgrade fails, the router's details say it failed since the operation began.
+    expect(await s.drive(op.id)).toEqual({ done: true, status: 'failed' });
+    expect((await s.records.getOperation(op.id))!.error).toBe('upgrade: revision dmtr-europe-west2-controller-00031 did not start');
+    expect(s.sent()).toHaveLength(1);
+    expect(await s.lockFree()).toBe(true);
+  });
+
+  it('marks the router\'s record when its upgrade to the release ends failed or does not end, so the views ask it; an upgrade that ends done clears the mark', async () => {
+    // Failed, as the router says.
+    const failed = setup({ gets: [{ state: 'failed', step: 'health', error: 'the controller answers version 0.44.0, not 0.45.0' }] });
+    const one = await failed.create();
+    expect(await failed.drive(one.id)).toEqual({ done: true, status: 'failed' });
+    expect(await failed.records.getRouter(PROJECT, REGION)).toEqual({ ...INSTALLED, upgradeUnfinished: '0.45.0' });
+    // Not ended at the limit.
+    const late = setup({ gets: [{ state: 'running', step: 'health' }] });
+    const two = await late.create();
+    expect(await late.drive(two.id)).toEqual({ done: true, status: 'failed' });
+    expect(await late.records.getRouter(PROJECT, REGION)).toEqual({ ...INSTALLED, upgradeUnfinished: '0.45.0' });
+    // Its own failure found at a run again.
+    const again = setup({ gets: [{ state: 'failed', step: 'waker', error: 'revision did not start' }] });
+    const three = await again.create();
+    await again.engine.next(three.id);
+    await again.engine.next(three.id);
+    const before = (await again.records.getOperation(three.id))!;
+    await again.engine.next(three.id);
+    await again.records.putOperation(before);
+    expect(await again.drive(three.id)).toEqual({ done: true, status: 'failed' });
+    expect((await again.records.getRouter(PROJECT, REGION))!.upgradeUnfinished).toBe('0.45.0');
+    // Done: the mark of an earlier failure goes, with the version written.
+    const done = setup({ registered: { ...INSTALLED, upgradeUnfinished: '0.45.0' } });
+    const four = await done.create();
+    expect(await done.drive(four.id)).toEqual({ done: true, status: 'succeeded' });
+    expect(await done.records.getRouter(PROJECT, REGION)).toMatchObject({ version: '0.45.0' });
+    expect(await done.records.getRouter(PROJECT, REGION)).not.toHaveProperty('upgradeUnfinished');
+    // As for a router found at the release already.
+    const current = setup({ version: '0.45.0', registered: { ...INSTALLED, upgradeUnfinished: '0.45.0' } });
+    const five = await current.create();
+    expect(await current.drive(five.id)).toEqual({ done: true, status: 'succeeded' });
+    expect(await current.records.getRouter(PROJECT, REGION)).not.toHaveProperty('upgradeUnfinished');
+    // A refusal before the request, or of the request, marks nothing: nothing ran.
+    for (const options of [{ upgrade: { allowed: false, image: 'dormeto', access: 'acc-1' } }, { send: () => { throw refused('conflict', 'this router runs 0.45.0: 0.45.0 is not newer'); }, gets: [{ state: 'none' }] }]) {
+      const s = setup(options);
+      const op = await s.create();
+      expect(await s.drive(op.id)).toEqual({ done: true, status: 'failed' });
+      expect(await s.records.getRouter(PROJECT, REGION)).toEqual(INSTALLED);
+    }
   });
 
   it('frees the lock when the workflow fails outside the step', async () => {

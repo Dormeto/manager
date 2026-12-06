@@ -3,16 +3,18 @@ import { mockApi } from '../src/mock';
 import type { GoogleConnectionAnswer, RouterInfo, WorkloadSummary } from '../src/types';
 
 const ROUTER = 'dmtr-dormeto-dev-europe-west2';
-// The project's second router, of 0.42.0, with the Google Cloud standalone workloads (gcp-standalone.test.ts).
+// The project's second router, of 0.45.0, with the Google Cloud standalone workloads (gcp-standalone.test.ts).
 const STANDALONE_ROUTER = 'dmtr-dormeto-dev-europe-west1';
 // The project's third router, on the customer's own image, with no workload: there for its upgrade verdict.
 const OWN_IMAGE_ROUTER = 'dmtr-dormeto-dev-us-central1';
+// The project's fourth router, of a version before the upgrade action, with no workload: the CLI upgrades it.
+const OLD_ROUTER = 'dmtr-dormeto-dev-asia-northeast1';
 
 describe('the demo\'s Google Cloud router', () => {
   it('lists a Google Cloud router of the project dormeto-dev next to the AWS ones, installed by the CLI', async () => {
     const { routers } = await mockApi('/routers') as { routers: RouterInfo[] };
-    expect(routers.find((r) => r.name === ROUTER)).toMatchObject({ cloud: 'gcp', account: 'dormeto-dev', region: 'europe-west2', version: '0.40.0', source: 'cli', workloads: 2 });
-    expect(routers.filter((r) => ![ROUTER, STANDALONE_ROUTER, OWN_IMAGE_ROUTER].includes(r.name)).every((r) => r.cloud === 'aws')).toBe(true);
+    expect(routers.find((r) => r.name === ROUTER)).toMatchObject({ cloud: 'gcp', account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0', source: 'cli', workloads: 2 });
+    expect(routers.filter((r) => ![ROUTER, STANDALONE_ROUTER, OWN_IMAGE_ROUTER, OLD_ROUTER].includes(r.name)).every((r) => r.cloud === 'aws')).toBe(true);
   });
 
   it('lists its two workloads, a VM and a managed group, with their cloud and a project', async () => {
@@ -193,15 +195,22 @@ describe('the demo\'s Google Cloud router', () => {
     const post = (router: string) => mockApi('/operations', { method: 'POST', body: JSON.stringify({ type: 'upgrade-router', router }) }).catch((e: unknown) => e) as Promise<{ operation: Op } & { status: number; message: string }>;
     const later = (ms: number) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.now() + ms); };
     const rows = async () => Object.fromEntries((await mockApi('/routers') as { routers: RouterInfo[] }).routers.map((r) => [r.name, r]));
-    const NOT_GRANTED = "This router's project has not allowed upgrades from the manager: dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.45.0 --with upgrades";
+    const NOT_GRANTED = "This router's project has not allowed upgrades from the manager: dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.46.0 --with upgrades";
 
-    it('gives each Google Cloud router its verdict, in the list and its details: one possible, two the CLI\'s with their sentence; no AWS router has one', async () => {
+    it('gives each Google Cloud router the verdict the API gives one of its version, in the list and its details: one possible, three the CLI\'s with their sentence; no AWS router has one', async () => {
       const routers = await rows();
-      expect(routers[STANDALONE_ROUTER]!.upgrade).toEqual({ possible: true, to: '0.45.0' });
+      // The three that the router's answer decides run a version with the upgrade action, behind the release.
+      expect([routers[STANDALONE_ROUTER]!.version, routers[ROUTER]!.version, routers[OWN_IMAGE_ROUTER]!.version, routers[OLD_ROUTER]!.version]).toEqual(['0.45.0', '0.45.0', '0.45.1', '0.44.0']);
+      expect(routers[STANDALONE_ROUTER]!.upgrade).toEqual({ possible: true, to: '0.46.0' });
+      // Before the upgrade action: too old, as the API says it without asking the router.
+      expect(routers[OLD_ROUTER]).toMatchObject({ cloud: 'gcp', region: 'asia-northeast1', workloads: 0, upgrade: {
+        possible: false, reason: 'too-old',
+        text: 'Routers before 0.45.0 are upgraded with the CLI: dormeto gcp routers install --project dormeto-dev --region asia-northeast1 --version 0.46.0',
+      } });
       expect(routers[ROUTER]!.upgrade).toEqual({ possible: false, reason: 'upgrade-not-granted', text: NOT_GRANTED });
       expect(routers[OWN_IMAGE_ROUTER]!.upgrade).toEqual({
         possible: false, reason: 'own-image',
-        text: 'This router runs your own image: push router 0.45.0 to your registry and run dormeto gcp routers install --project dormeto-dev --region us-central1 --image <your image>',
+        text: 'This router runs your own image: push router 0.46.0 to your registry and run dormeto gcp routers install --project dormeto-dev --region us-central1 --image <your image>',
       });
       expect(Object.values(routers).filter((r) => r.cloud !== 'gcp').every((r) => !('upgrade' in r))).toBe(true);
       expect((await mockApi(`/routers/${ROUTER}`) as { upgrade?: unknown }).upgrade).toEqual(routers[ROUTER]!.upgrade);
@@ -211,25 +220,27 @@ describe('the demo\'s Google Cloud router', () => {
       const refused = await post(ROUTER);
       expect([refused.status, refused.message]).toEqual([409, NOT_GRANTED]);
       expect((await post(OWN_IMAGE_ROUTER)).status).toBe(409);
+      const old = await post(OLD_ROUTER);
+      expect([old.status, old.message]).toEqual([409, 'Routers before 0.45.0 are upgraded with the CLI: dormeto gcp routers install --project dormeto-dev --region asia-northeast1 --version 0.46.0']);
     });
 
     it('upgrades the router whose verdict is possible in the four steps of Google Cloud\'s plan, and ends on the new version, up to date', async () => {
       const { operation } = await post(STANDALONE_ROUTER);
       expect(operation.steps.map((x) => x.name)).toEqual(['find router', 'lock router', 'upgrade', 'verify router']);
-      expect(operation.steps[0]!.detail).toBe(`${STANDALONE_ROUTER} 0.42.0`);
+      expect(operation.steps[0]!.detail).toBe(`${STANDALONE_ROUTER} 0.45.0`);
       expect(operation.target).toEqual({ account: 'dormeto-dev', region: 'europe-west1' });
       expect((await rows())[STANDALONE_ROUTER]!.operation).toEqual({ id: operation.id, type: 'upgrade-router' });
       later(5 * 60_000);
       const ended = await mockApi(`/operations/${operation.id}`) as Op;
       expect(ended.status).toBe('succeeded');
       expect(ended.steps.map((x) => [x.name, x.status])).toEqual([['find router', 'done'], ['lock router', 'done'], ['upgrade', 'done'], ['verify router', 'done']]);
-      expect(ended.steps[2]!.detail).toBe('router 0.45.0');
+      expect(ended.steps[2]!.detail).toBe('router 0.46.0');
       const upgraded = (await rows())[STANDALONE_ROUTER]!;
-      expect(upgraded).toMatchObject({ version: '0.45.0', upgrade: { possible: false, reason: 'up-to-date' } });
+      expect(upgraded).toMatchObject({ version: '0.46.0', upgrade: { possible: false, reason: 'up-to-date' } });
       expect(upgraded.operation).toBeUndefined();
       // Up to date: nothing to upgrade.
       const again = await post(STANDALONE_ROUTER);
-      expect([again.status, again.message]).toEqual([409, `router ${STANDALONE_ROUTER} is up to date: it runs 0.45.0`]);
+      expect([again.status, again.message]).toEqual([409, `router ${STANDALONE_ROUTER} is up to date: it runs 0.46.0`]);
     });
   });
 
@@ -238,7 +249,7 @@ describe('the demo\'s Google Cloud router', () => {
     expect(Object.keys(answer)).toEqual(['connection']);
     const connection = answer.connection!;
     expect(connection.project).toBe('dormeto-dev');
-    expect(connection.routers.map((r) => r.region)).toEqual(['europe-west2', 'us-central1', 'europe-west1']);
+    expect(connection.routers.map((r) => r.region)).toEqual(['europe-west2', 'us-central1', 'asia-northeast1', 'europe-west1']);
     expect(connection.serviceAccounts.discovery).toMatch(/^dmt-.*-discovery@dormeto-dev\.iam\.gserviceaccount\.com$/);
   });
 });

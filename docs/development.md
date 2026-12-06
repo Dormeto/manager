@@ -38,14 +38,16 @@ signals and the advice replayed on them. The perimeter's standalone scan is on, 
 resources to onboard and one of each family the router refuses. To see the views: Workloads or Discovery filtered on
 Standalone (`/workloads?kind=standalone`), a standalone workload's page (its Activity card and history), Onboard on a
 standalone candidate, the Standalone resources switch of Discovery's perimeter, and the two headings of Routers ›
-Workload defaults. On Google Cloud it adds a second router of the project `dormeto-dev`, `dmtr-dormeto-dev-europe-west1` (0.42.0),
+Workload defaults. On Google Cloud it adds a second router of the project `dormeto-dev`, `dmtr-dormeto-dev-europe-west1` (0.45.0),
 with five standalone workloads: `batch` (a VM, awake, with its own Cloud Monitoring metric), `render-workers` (a managed
 instance group asleep by its schedule), `orders-sql` (a Cloud SQL instance asleep on its connections, its network set and
 not read), `etl-vm` (a VM whose wake timed out, retried) and `reports-sql` (a Cloud SQL instance with a kept permission
-failure naming the tag `dormeto/managed`). Its three Google Cloud routers show the upgrade from the manager:
-`dmtr-dormeto-dev-europe-west1` can be upgraded (Upgrade beside its version runs the four steps to 0.45.0),
-`dmtr-dormeto-dev-europe-west2` was not installed `--with upgrades` and `dmtr-dormeto-dev-us-central1` runs its own
-image (each shows the sentence and the CLI's command). The project's candidates add a VM, an empty group and a Cloud SQL instance to
+failure naming the tag `dormeto/managed`). Its four Google Cloud routers show the upgrade from the manager, each with
+the verdict the API gives a router of its version (the demo's release is 0.46.0; the upgrade action is router 0.45.0's):
+`dmtr-dormeto-dev-europe-west1` (0.45.0) can be upgraded (Upgrade beside its version runs the four steps to 0.46.0),
+`dmtr-dormeto-dev-europe-west2` (0.45.0) was not installed `--with upgrades`, `dmtr-dormeto-dev-us-central1` (0.45.1)
+runs its own image, and `dmtr-dormeto-dev-asia-northeast1` (0.44.0) is before the upgrade action (each of the three
+shows its sentence and the CLI's command). The project's candidates add a VM, an empty group and a Cloud SQL instance to
 onboard (the last in europe-west3, where the project has no router: the dialog asks which), one of each family the scan
 refuses, and the run says the project `shop-prod`'s Cloud SQL instances were not listed. The first router of `dormeto-dev`
 keeps its HTTP workloads and its version. A dashboard of your own beside a running one takes another port and cache directory (a Vite

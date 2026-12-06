@@ -22,24 +22,32 @@ CLI script, of the same release).
   `dormeto gcp routers install` command for its project, region and version; `last` is the router's last upgrade
   when its answer was read, with who asked (`by`) for administrators only. A reporting router is not called for its
   row when the release or its report decides (no release, up to date, a router before 0.45.0); one behind the release
-  is asked among the list's calls, and its answer, or that it did not answer, is kept a minute. A router at the
-  release whose last upgrade to it failed is offered the upgrade again where its answer is read (its details, the
-  operation): the router finishes it. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
+  is asked among the list's calls, and its answer, or that it did not answer, is kept a minute (an answer older
+  than the manager's own record of the router is dropped). A row has no `upgrade` when the router had to be asked and
+  did not answer, and, in the Overview's rows, which never ask, when nothing is kept. A router at the release whose
+  last upgrade to it failed is offered the upgrade again, the router finishing it: where its answer is read (its
+  details, the operation), and in the Routers list once the operation's `upgrade` step has ended failed after the
+  router's upgrade failed or did not end. The step then marks the router's registry record (`upgradeUnfinished`,
+  the version); a marked router at the release is asked like one behind it, and the mark goes when an upgrade ends
+  done or the router no longer reads its last upgrade failed for that version. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
   when the upgrade is possible, and 409 `conflict` with the sentence otherwise (it answered 400 "upgraded with the
   CLI"); administrators only, as on AWS. The operation runs `find router`, `lock router`, `upgrade`, `verify router`:
   it sends the router's `upgrade` action with the release's digests, reads the router's upgrade every 10 s for up to
   16 minutes (the router ends one itself after 15) with the router's step as its detail, ends as the router's upgrade
   to that version does, and records the version so the views show it before the router's next report. A step run
   again follows the upgrade that runs, and fails with the router's error when its own request failed, without a
-  second request. An AWS router's upgrade is unchanged. From the CLI: `dormeto gcp routers upgrade`.
+  second request. The POST asks the router again, whatever the views keep. An AWS router's upgrade is unchanged. From the CLI: `dormeto gcp routers upgrade`.
 - **The dashboard upgrades a Google Cloud router, or says why not:** Routers and a router's page read the API's
   `upgrade` and decide nothing. When it is possible, administrators have the Upgrade button AWS routers have, beside
   the version, to the version the API names; it starts the same operation, followed in Operations with its four
   steps. Otherwise the API's sentence is on a mark beside the version, and the router's card of commands shows it with
-  its `dormeto gcp routers install` command in place of the install command. A router up to date, a release that names
-  no Google Cloud image and a router that did not answer show the version as before (such a release's sentence is in
-  the card). The demo mode has a third Google Cloud router and the three cases: one upgraded from the dashboard, one
-  not installed `--with upgrades`, one on its own image.
+  its `dormeto gcp routers install` command in place of the install command. When the manager upgrades it, the card
+  shows no CLI upgrade command to anyone (its install command is the reinstall of the version the router runs): an
+  administrator reads that Upgrade is beside the version, another role that an administrator upgrades it from the
+  manager. A router up to date, a release that names no Google Cloud image and a router that did not answer show the
+  version as before (such a release's sentence is in the card). The demo mode has four Google Cloud routers, at the
+  versions where the API gives these verdicts (its release is 0.46.0): one upgraded from the dashboard, one not
+  installed `--with upgrades`, one on its own image, one before the upgrade action (0.44.0).
 
 ## 0.27.0 — 2026-12-06
 

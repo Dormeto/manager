@@ -367,7 +367,8 @@ describe('Google Cloud routers', () => {
   };
   const gcp = (over: Partial<InstalledRouter> = {}): InstalledRouter => ({
     name: 'dmtr-europe-west2', account: 'dormeto-dev', region: 'europe-west2', controller: CONTROLLER, onboarder: '', version: '0.40.0', build: '',
-    installedBy: 'cli', cloud: 'gcp', installedAt: '2026-11-09T10:00:00.000Z', ...over,
+    // Registered before the tests' clock (NOW).
+    installedBy: 'cli', cloud: 'gcp', installedAt: '2026-10-01T10:00:00.000Z', ...over,
   });
   type Seen = { url: string; method: string; headers: Record<string, string>; body: string };
   const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -444,7 +445,7 @@ describe('Google Cloud routers', () => {
       } : {}),
     });
     const actions = () => seen.filter((s) => s.url.endsWith('/v1/actions')).map((s) => ({ url: s.url, payload: JSON.parse(s.body) as Record<string, unknown>, authorization: s.headers['authorization']! }));
-    return { api, seen, actions, aws, audit, created, settings };
+    return { api, seen, actions, aws, audit, created, settings, registry };
   }
 
   afterEach(() => {
@@ -709,6 +710,54 @@ describe('Google Cloud routers', () => {
       const res = await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }));
       expect(res.statusCode).toBe(202);
       expect(m.created).toEqual([['upgrade-router', { account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0' }]]);
+    });
+
+    it('asks a reporting router at the release whose record is marked with an unfinished upgrade, offers it in its row, and clears the mark once the router no longer reads it failed', async () => {
+      const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again', startedAt: 1 };
+      let last: Record<string, unknown> = lost;
+      let at = NOW;
+      const m = manager({
+        pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.45.0' })], summaries: [summary('0.45.0')], connect: true,
+        controller: () => info('0.45.0', { ...ALLOWED, last }), now: () => at,
+      });
+      // The Overview's rows never ask: no verdict there until the answer is kept.
+      const overview = json(await m.api({ ...event('GET', '/api/workloads', 'dmt-viewer'), queryStringParameters: { routers: '1' } })).routers.find((r: { name: string }) => r.name === NAME);
+      expect(overview).not.toHaveProperty('upgrade');
+      expect(m.actions()).toEqual([]);
+      // The Routers list asks it, as a router behind the release, and keeps the answer a minute.
+      expect(await rowOf(m)).toMatchObject({ reporting: true, version: '0.45.0', upgrade: { possible: true, to: '0.45.0', last: lost } });
+      expect((await rowOf(m)).upgrade).toMatchObject({ possible: true, to: '0.45.0' });
+      expect(m.actions().map((a) => a.payload.action)).toEqual(['router']);
+      expect(m.registry[0]).toMatchObject({ upgradeUnfinished: '0.45.0' });
+      // Finished since (asked again, or the CLI's install): up to date, the mark cleared, and no call from then on.
+      last = { ...lost, state: 'done', step: 'done' };
+      at = NOW + 61_000;
+      expect((await rowOf(m)).upgrade).toMatchObject({ possible: false, reason: 'up-to-date' });
+      expect(m.registry[0]).not.toHaveProperty('upgradeUnfinished');
+      expect(m.registry[0]).toMatchObject({ version: '0.45.0', controller: CONTROLLER });
+      at = NOW + 122_000;
+      expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
+      expect(m.actions()).toHaveLength(2);
+
+      // A mark of another version, or a router that does not answer: up to date, as without a mark.
+      const other = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.44.2' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', ALLOWED) });
+      expect((await rowOf(other)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
+      expect(other.actions()).toEqual([]);
+      const down = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => answer(500, { error: 'boom' }) });
+      expect((await rowOf(down)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
+      expect((await rowOf(down)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
+      expect(down.actions()).toHaveLength(1);
+    });
+
+    it('drops a kept answer older than the registry\'s record: after the manager\'s upgrade the row is up to date at once', async () => {
+      let at = NOW;
+      const m = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', ALLOWED), now: () => at });
+      expect(await rowOf(m)).toMatchObject({ version: '0.45.0', upgrade: { possible: true, to: '0.46.0' } });
+      // The operation ends and writes the version on the record, within the minute the answer is kept.
+      at = NOW + 30_000;
+      m.registry[0] = { ...m.registry[0]!, version: '0.46.0', installedAt: new Date(at - 1000).toISOString() };
+      expect(await rowOf(m)).toMatchObject({ version: '0.46.0', upgrade: { possible: false, reason: 'up-to-date' } });
+      expect(m.actions()).toHaveLength(1);
     });
 
     it('shows who asked for the last upgrade to administrators only', async () => {

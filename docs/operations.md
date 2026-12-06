@@ -211,12 +211,16 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   and `uninstall-router` for a Google Cloud router answer 400 with the `dormeto gcp routers install` or `uninstall`
   command, and the Routers view shows them instead of its AWS buttons. The router's install and uninstall,
   `--request-logs` and a GKE workload's Kubernetes access are CLI commands (`dormeto gcp`).
-- **A Google Cloud router's upgrade:** `upgrade-router` is accepted (202) when the router's `upgrade` verdict in the
-  routers' views is `possible` (the release names its image in `packages/fleet/src/google-router.json`, and the router
-  was installed `--with upgrades`, on Dormeto's image, with the release's access); the router then upgrades itself
-  and the operation follows it (`find router`, `lock router`, `upgrade`, `verify router`). Otherwise it answers 409
-  `conflict` with the verdict's sentence, which ends with the `dormeto gcp routers install` command: that upgrade
-  stays with the CLI. A workload the CLI
+- **A Google Cloud router's upgrade:** `upgrade-router` asks the router again (its `router` action), whatever the
+  routers' views keep, and is accepted (202) when the verdict made of that answer is `possible` (the release names its
+  image in `packages/fleet/src/google-router.json`, and the router was installed `--with upgrades`, on Dormeto's
+  image, with the release's access); the router then upgrades itself and the operation follows it (`find router`,
+  `lock router`, `upgrade`, `verify router`). Otherwise it answers 409 `conflict` with the verdict's sentence, which
+  ends with the `dormeto gcp routers install` command: that upgrade stays with the CLI. A router that does not answer
+  then is the call's error (502). When the `upgrade` step ends failed after the router's upgrade failed or did not
+  end, the router's registry record is marked (`upgradeUnfinished`, the version): the Routers list then asks that
+  router even at the release's version, and offers the upgrade again while the router reads its last upgrade failed
+  for it; the mark goes when an upgrade ends done or the router no longer reads it failed. A workload the CLI
   onboarded is renamed, tagged and set through the manager and, a VM or managed instance group one, offboarded; a GKE workload and one whose
   onboarding turned request logs on are not: their offboarding fails at `locate`, before anything changes, with `dormeto gcp
   workloads offboard <id> --project <p> --region <r>`. The offboarding removes the tag `dormeto/managed` the onboarding

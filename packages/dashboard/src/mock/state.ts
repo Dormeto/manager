@@ -733,7 +733,7 @@ function addStandalone(d: Demo, now: number, lastRun: number): void {
   d.config.config = { ...d.config.config, standalone: 'on' };
 }
 
-// Google Cloud's standalone workloads (plan 5): on a second router of dormeto-dev, of 0.42.0 in europe-west1, apart from the
+// Google Cloud's standalone workloads (plan 5): on a second router of dormeto-dev, of 0.45.0 in europe-west1, apart from the
 // first (its HTTP workloads and its version stay); their candidates; the run's Cloud SQL problem in the project shop-prod.
 export const GOOGLE_STANDALONE_ROUTER = 'dmtr-dormeto-dev-europe-west1';
 const GOOGLE_PROBLEM_PROJECT = 'shop-prod';
@@ -750,7 +750,7 @@ function addGoogleStandalone(d: Demo, now: number): void {
   if (!d.routers.some((r) => r.cloud === 'gcp')) return;
   const router: DemoRouter = {
     ...makeRouter({
-      name: GOOGLE_STANDALONE_ROUTER, account: GOOGLE_PROJECT, region: 'europe-west1', source: 'manager', version: '0.42.0', build: 'c4d5e6f7a8b9', installedDays: 3, metrics: null,
+      name: GOOGLE_STANDALONE_ROUTER, account: GOOGLE_PROJECT, region: 'europe-west1', source: 'manager', version: '0.45.0', build: 'c4d5e6f7a8b9', installedDays: 3, metrics: null,
       concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
     }, now),
     // Installed --with upgrades, on Dormeto's image of the access the release has: the manager upgrades it.
@@ -819,7 +819,7 @@ function googleCandidate(c: GoogleCandidateSpec, now: number, lastSeen: number):
 function addGoogleCloud(d: Demo, now: number): void {
   const router: DemoRouter = {
     ...makeRouter({
-      name: `dmtr-${GOOGLE_PROJECT}-${GOOGLE_REGION}`, account: GOOGLE_PROJECT, region: GOOGLE_REGION, source: 'manager', version: '0.40.0', build: 'b1c2d3e4f5a6', installedDays: 12, metrics: null,
+      name: `dmtr-${GOOGLE_PROJECT}-${GOOGLE_REGION}`, account: GOOGLE_PROJECT, region: GOOGLE_REGION, source: 'manager', version: '0.45.0', build: 'b1c2d3e4f5a6', installedDays: 12, metrics: null,
       concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
     }, now),
     // The manager pushes the organization's level to it (it reads no URL); its IP lists are its own (views.ts). Installed
@@ -829,10 +829,19 @@ function addGoogleCloud(d: Demo, now: number): void {
   // A third router of the project, with no workload yet, on the customer's own image: the CLI upgrades it too.
   const own: DemoRouter = {
     ...makeRouter({
-      name: `dmtr-${GOOGLE_PROJECT}-us-central1`, account: GOOGLE_PROJECT, region: 'us-central1', source: 'manager', version: '0.44.0', build: 'd5e6f7a8b9c0', installedDays: 6, metrics: null,
+      name: `dmtr-${GOOGLE_PROJECT}-us-central1`, account: GOOGLE_PROJECT, region: 'us-central1', source: 'manager', version: '0.45.1', build: 'd5e6f7a8b9c0', installedDays: 6, metrics: null,
       concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
     }, now),
     cloud: 'gcp', source: 'cli', readsManager: true, upgrade: { allowed: true, image: 'own', access: GOOGLE_PIN.access },
+  };
+  // A fourth, with no workload either, of a version before the upgrade action (it has no `upgrade` answer): too old, the
+  // CLI upgrades it.
+  const old: DemoRouter = {
+    ...makeRouter({
+      name: `dmtr-${GOOGLE_PROJECT}-asia-northeast1`, account: GOOGLE_PROJECT, region: 'asia-northeast1', source: 'manager', version: '0.44.0', build: 'a9b8c7d6e5f4', installedDays: 20, metrics: null,
+      concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
+    }, now),
+    cloud: 'gcp', source: 'cli', readsManager: true,
   };
   const google = (name: string): GoogleWorkload => ({ backendService: name, wakerBackendService: `${name}-waker`, urlMap: GOOGLE_MAP, lb: { kind: 'regional', region: GOOGLE_REGION } });
   const specs: { id: string; name: string; spec: WorkloadSpec; tags?: Record<string, string> }[] = [
@@ -858,7 +867,7 @@ function addGoogleCloud(d: Demo, now: number): void {
     });
     d.workloads.push(w);
   }
-  d.routers.push(router, own);
+  d.routers.push(router, own, old);
   addGoogleCandidates(d, now);
 }
 

@@ -925,9 +925,21 @@ export function createEngine(deps: EngineDeps) {
     const pin = deps.googlePin ?? releasedGooglePin;
     type Last = { state?: string; step?: string; error?: string; version?: string; startedAt?: number };
     // The version on the router's record from now: the views show it before the router's next report.
+    // An upgrade that ended: the mark of an unfinished one goes.
     const record = async (version: string, build: string | undefined) => {
       const installed = await records.getRouter(project, region);
-      if (installed) await records.putRouter({ ...installed, version, ...(build !== undefined ? { build } : {}), installedAt: iso(now()) });
+      if (!installed) return;
+      const { upgradeUnfinished: _mark, ...rest } = installed;
+      await records.putRouter({ ...rest, version, ...(build !== undefined ? { build } : {}), installedAt: iso(now()) });
+    };
+    // The router's upgrade to the release failed or did not end: it may run that version with its upgrade unfinished. Marked
+    // on its record, so the routers' views ask the router and offer the upgrade again; then the step's failure.
+    const unfinished = async (version: string, message: string): Promise<never> => {
+      const installed = await records.getRouter(project, region).catch(() => null);
+      if (installed && installed.upgradeUnfinished !== version) {
+        await records.putRouter({ ...installed, upgradeUnfinished: version }).catch((err) => deps.log.warn('RouterNotMarked', { project, region, error: (err as Error).message }));
+      }
+      throw new Error(message);
     };
     const last = async () => await invokeRouter(op, 'controller', { action: 'upgrade', op: 'get' }) as Last | null;
     const follow = (version: string, step: string | undefined): Outcome => {
@@ -943,14 +955,17 @@ export function createEngine(deps: EngineDeps) {
       const { version, digests, access } = pin;
       const runs = (state: Last | null | undefined) => state?.state === 'running' && state.version === version;
       // A router before the action refuses this read: its verdict below says so.
+      // This step's own upgrade, failed: one to the release's version started since the operation began.
+      const own = (state: Last | null | undefined) => state?.state === 'failed' && state.version === version && typeof state.startedAt === 'number' && state.startedAt >= Date.parse(op.createdAt);
+      const ownFailure = (state: Last) => unfinished(version, state.error ?? `the router's upgrade failed at ${state.step ?? 'its start'}`);
       const before = await last().catch(() => null);
       if (runs(before)) return follow(version, before!.step);
-      if (before?.state === 'failed' && before.version === version && typeof before.startedAt === 'number' && before.startedAt >= Date.parse(op.createdAt)) {
-        throw new Error(before.error ?? `the router's upgrade failed at ${before.step ?? 'its start'}`);
-      }
+      if (own(before)) return ownFailure(before!);
       const info = await invokeRouter(op, 'controller', { action: 'router' }) as { router?: { version?: string; build?: string }; upgrade?: GoogleUpgradeAnswer } | null;
-      // Started between the two reads.
-      if (runs(info?.upgrade?.last as Last | null | undefined)) return follow(version, (info!.upgrade!.last as Last).step);
+      // The same from the router's details (the read above failed, or the upgrade started between the two).
+      const said = info?.upgrade?.last as Last | null | undefined;
+      if (runs(said)) return follow(version, said!.step);
+      if (own(said)) return ownFailure(said!);
       const running = typeof info?.router?.version === 'string' ? info.router.version : router.version ?? '';
       const verdict = googleUpgrade(info?.upgrade ?? null, { project, region, version: running }, pin, deps.settings.routerVersion);
       if (!verdict.possible && verdict.reason === 'up-to-date') {
@@ -985,9 +1000,9 @@ export function createEngine(deps: EngineDeps) {
       await record(version, info?.router?.build);
       return { status: 'done', detail: `router ${version}` };
     }
-    if (state?.state === 'failed') throw new Error(state.error ?? `the router's upgrade failed at ${following.step}`);
+    if (state?.state === 'failed') return unfinished(following.version, state.error ?? `the router's upgrade failed at ${following.step}`);
     if (now() - following.sentAt > UPGRADE_MAX) {
-      throw new Error(`the router's upgrade has not ended after ${UPGRADE_MAX / MINUTE} minutes (${detail}): upgrade again once the router says how it ended, or ${installCommand(project, region, following.version)}`);
+      return unfinished(following.version, `the router's upgrade has not ended after ${UPGRADE_MAX / MINUTE} minutes (${detail}): upgrade again once the router says how it ended, or ${installCommand(project, region, following.version)}`);
     }
     return { status: 'wait', seconds: UPGRADE_READ_S, detail };
   }
