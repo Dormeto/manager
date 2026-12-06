@@ -7,6 +7,23 @@ CLI script, of the same release).
 
 ## Unreleased
 
+- **EKS: a KEDA ScaledObject at zero is refused (router):** the onboarding of a Kubernetes workload on EKS, at its
+  preview and at the onboarding, refuses an owner whose KEDA `ScaledObject` has `minReplicaCount: 0`, set or left to
+  KEDA's default, before anything is changed, as GKE's does and in its words: `KEDA scales <owner> to zero itself
+  (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it`. KEDA would scale the owner to zero while the
+  workload is awake, read as stopped by hand, and scale down the replica a wake brings back. A workload already
+  onboarded is left as it is. The router reads ScaledObjects with the rights it already has.
+- **AWS router: every state change is logged (router):** the controller and the waker log each state change as a
+  `StateChanged` line, the one Google Cloud's router logs: the fields of the `Workload state changed` event without
+  the tags (`workloadId`, `from`, `to`, `at`, and `wakeId`, `cause`, `by`, the failure or the duration when there are),
+  then `router` and `region`. With or without a manager; nothing else changes.
+- **Google Cloud router: the settings levels read one way (router):** the check, the manager's actions, the onboarding
+  and the REST routes read the router's and the organization's levels with one reader and one rule. A read that fails
+  is logged `SettingsLevelUnreadable` and keeps the last record the controller instance read: a workload's row, its
+  status, an onboarding and a settings write then answer with it, the status saying the organization's failure in
+  `hibernation.manager.error`. A level never read fails them, since an unreadable level is not an unset one. Before, a
+  router level that could not be read always failed them, and an organization's counted as unset. No answer changes
+  shape.
 - **Google Cloud router: a schedule replaced as it was read (router):** the router compared the stored schedule with the one
   read as texts, and Firestore gives a map's fields in no fixed order, so a replace could be taken for a change made
   meanwhile and left undone. It now compares the values. Found while measuring the router's upgrade of itself, whose
