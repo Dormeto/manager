@@ -7,6 +7,10 @@ CLI script, of the same release).
 
 ## Unreleased
 
+- **Google Cloud router: a schedule replaced as it was read (router):** the router compared the stored schedule with the one
+  read as texts, and Firestore gives a map's fields in no fixed order, so a replace could be taken for a change made
+  meanwhile and left undone. It now compares the values. Found while measuring the router's upgrade of itself, whose
+  work stopped at its first step for the same reason before any release.
 - **A Google Cloud router upgrades itself when the manager asks (router):** a router
   installed with `dormeto gcp routers install --with upgrades` holds a new role, `dormetoRouterUpgrade`
   (`run.services.get`, `run.services.update`), on its own two Cloud Run services only. On the action `upgrade` it
