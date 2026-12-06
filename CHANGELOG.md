@@ -9,9 +9,9 @@ CLI script, of the same release).
 
 - **A Google Cloud router upgrades itself when the manager asks (router; the manager's part comes next):** a router
   installed with `dormeto gcp routers install --with upgrades` holds a new role, `dormetoRouterUpgrade`
-  (`run.services.get`, `run.services.update`, `run.operations.get`), on its own two Cloud Run services only. On the
-  action `upgrade` it updates its waker, then its controller, to Dormeto's public image of a newer release, by digest,
-  and writes the install record. It refuses a release whose install differs (new permissions, grants or resources), a
+  (`run.services.get`, `run.services.update`), on its own two Cloud Run services only. On the action `upgrade` it
+  updates its waker, then its controller, to Dormeto's public image of a newer release, by the digest Dormeto's
+  registry gives that release, and writes the install record. A revision that does not start is rolled back. It refuses a release whose install differs (new permissions, grants or resources), a
   router on its own image, and a router not installed `--with upgrades`: those stay with the CLI. Off by default; the
   manager gains no permission in the project. Not yet offered by the dashboard.
 
