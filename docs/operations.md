@@ -217,10 +217,15 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   image, with the release's access); the router then upgrades itself and the operation follows it (`find router`,
   `lock router`, `upgrade`, `verify router`). Otherwise it answers 409 `conflict` with the verdict's sentence, which
   ends with the `dormeto gcp routers install` command: that upgrade stays with the CLI. A router that does not answer
-  then is the call's error (502). When the `upgrade` step ends failed after the router's upgrade failed or did not
+  then is the call's error (502). A request the router refuses fails the `upgrade` step with the router's reason
+  before its sentence (`not-newer: this router runs …`), as the verdict's failures read; refused `upgrade-running`,
+  the step follows the upgrade that runs when the router's last upgrade (`op: get`) confirms it runs to that version.
+  When the `upgrade` step ends failed after the router's upgrade failed or did not
   end, the router's registry record is marked (`upgradeUnfinished`, the version): the Routers list then asks that
   router even at the release's version, and offers the upgrade again while the router reads its last upgrade failed
-  for it; the mark goes when an upgrade ends done or the router no longer reads it failed. A workload the CLI
+  for it and its install record (`recorded` in its answer) names another version. The mark goes when an upgrade ends
+  done or the router no longer reads it so: a record at that version (the CLI installed it after the failed upgrade),
+  or an answer without `recorded`, is up to date. A workload the CLI
   onboarded is renamed, tagged and set through the manager and, a VM or managed instance group one, offboarded; a GKE workload and one whose
   onboarding turned request logs on are not: their offboarding fails at `locate`, before anything changes, with `dormeto gcp
   workloads offboard <id> --project <p> --region <r>`. The offboarding removes the tag `dormeto/managed` the onboarding

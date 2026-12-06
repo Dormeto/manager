@@ -52,17 +52,20 @@ export interface GoogleCalls {
 export type GoogleRouter = Parameters<typeof actOnRouter>[1];
 // A failed call, for the caller's error: the router's refusal code (invalid, not_found, conflict, unsupported), or the
 // manager's refusal of a Google Cloud router it can't use (no_access, router_too_old, router_unknown); neither for a failure.
-export type RouterFailure = { code?: string; refusal?: Refusal };
+// `reason`: the router's own reason for its refusal, when it says one (a Google Cloud router's `upgrade`: upgrade-running,
+// not-newer, access-change…).
+export type RouterFailure = { code?: string; refusal?: Refusal; reason?: string };
 
-// The operations' error: an Error with the router's code, or the manager's refusal as its code (the steps read `code`).
-export const codedError = (message: string, { code, refusal }: RouterFailure): Error =>
-  Object.assign(new Error(message), code ?? refusal ? { code: code ?? refusal } : {});
+// The operations' error: an Error with the router's code, or the manager's refusal as its code (the steps read `code`),
+// and the refusal's `reason` when the router said one.
+export const codedError = (message: string, { code, refusal, reason }: RouterFailure): Error =>
+  Object.assign(new Error(message), code ?? refusal ? { code: code ?? refusal } : {}, reason ? { reason } : {});
 
 export function routerCaller({ google, error }: { google?: GoogleCalls | undefined; error: (message: string, failure: RouterFailure) => Error }) {
-  // A refusal answered, thrown with its code; any other answer as it is.
+  // A refusal answered, thrown with its code, and its reason when it says one; any other answer as it is.
   const answerOf = (answer: unknown): unknown => {
-    const refused = (answer as { refused?: { code?: string; message?: string } } | null)?.refused;
-    if (refused) throw error(refused.message ?? 'refused', { code: refused.code });
+    const refused = (answer as { refused?: { code?: string; message?: string; reason?: unknown } } | null)?.refused;
+    if (refused) throw error(refused.message ?? 'refused', { code: refused.code, ...(typeof refused.reason === 'string' && refused.reason ? { reason: refused.reason } : {}) });
     return answer;
   };
   return {

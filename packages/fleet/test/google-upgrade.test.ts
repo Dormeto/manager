@@ -74,17 +74,29 @@ describe('googleUpgrade', () => {
     }
   });
 
-  it('is possible again for a router at the pin\'s version whose last upgrade to it failed: the router finishes it when asked again', () => {
+  it('is possible again for a router at the pin\'s version whose last upgrade to it failed while its install record names another version: the router finishes it when asked again', () => {
     const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again' };
     const at = { ...ROUTER, version: '0.45.0' };
-    expect(googleUpgrade({ ...ANSWER, last: lost }, at, PIN, '0.45.0')).toEqual({ possible: true, to: '0.45.0' });
+    const unfinished = { ...ANSWER, recorded: '0.44.0', last: lost };
+    expect(googleUpgrade(unfinished, at, PIN, '0.45.0')).toEqual({ possible: true, to: '0.45.0' });
     // Only for the pin's version, only while it reads failed, only at that version; and the router's other refusals hold.
     for (const last of [{ ...lost, version: '0.44.1' }, { ...lost, state: 'done' }, { ...lost, state: 'running' }, { state: 'none' }, null, 'failed']) {
-      expect(googleUpgrade({ ...ANSWER, last }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+      expect(googleUpgrade({ ...unfinished, last }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
     }
-    expect(googleUpgrade({ ...ANSWER, last: lost }, { ...ROUTER, version: '0.45.1' }, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
-    expect(googleUpgrade({ ...ANSWER, allowed: false, last: lost }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'upgrade-not-granted' });
-    expect(googleUpgrade({ ...ANSWER, access: 'acc-0', last: lost }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'access-change' });
+    expect(googleUpgrade(unfinished, { ...ROUTER, version: '0.45.1' }, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    expect(googleUpgrade({ ...unfinished, allowed: false }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'upgrade-not-granted' });
+    expect(googleUpgrade({ ...unfinished, access: 'acc-0' }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'access-change' });
+  });
+
+  it('is up to date when the install record names the pin\'s version, or the answer does not say which it names: the router would refuse not-newer', () => {
+    const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again' };
+    const at = { ...ROUTER, version: '0.45.0' };
+    // A failed upgrade, then the CLI's install of the same version: the record is at the release, nothing is left to finish.
+    expect(googleUpgrade({ ...ANSWER, recorded: '0.45.0', last: lost }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    // No recorded (no install record, or none with a version), or one that is no version's text.
+    for (const recorded of [undefined, null, '', 45]) {
+      expect(googleUpgrade({ ...ANSWER, ...(recorded === undefined ? {} : { recorded: recorded as string }), last: lost }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    }
   });
 
   it('says too-old for a router whose answer has no upgrade, before the other reasons', () => {

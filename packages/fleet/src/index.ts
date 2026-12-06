@@ -8,5 +8,5 @@ export { IDLE_WINDOWS, checkMinutesOf, idleWindowAdvice, recommendWindow, replay
 export { DESCRIPTION_MAX, descriptionProblem, summaryOf } from './description.js';
 export { IDLE_KEYS as IDLE_SIGNAL_KEYS, RESOURCE_KIND_TEXT, STANDALONE_ROUTER, STANDALONE_ROUTERS, knowsIdleSignals, sentEtag, withoutIdleSignals } from './idle-signals.js';
 export { STANDALONE_RECOMMENDABLE, STANDALONE_WINDOWS, activityPlan, busyMinutes, googleActivityPlan, signalValues, type GoogleBackend, type GoogleMetric, type GoogleSpec, type ActivityBackend, type ActivityPoints, type ActivityQuery, type ActivitySettings, type PlannedSignal } from './activity.js';
-export { GOOGLE_UPGRADE_MINIMUM, cloudOf, fiveFieldMinutes, googleUpgrade, googleUpgradeText, isAccount, isCandidateRegion, isProject, isRegion, readGooglePin, type Cloud, type GooglePin, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeReason, type GoogleUpgradeVerdict } from './clouds.js';
+export { GOOGLE_UPGRADE_MINIMUM, cloudOf, fiveFieldMinutes, googleUpgrade, googleUpgradeText, googleUpgradeUnfinished, isAccount, isCandidateRegion, isProject, isRegion, readGooglePin, type Cloud, type GooglePin, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeReason, type GoogleUpgradeVerdict } from './clouds.js';
 export { googlePin } from './google-pin.js';

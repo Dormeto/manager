@@ -153,6 +153,8 @@ const GOOGLE_ONBOARDER_MS = 300_000;
 const GOOGLE_UPGRADE_REQUEST_MS = 60_000;
 const UPGRADE_READ_S = 10;
 const UPGRADE_MAX = 16 * MINUTE;
+// The router's reason for refusing an upgrade while another runs (router gcp/src/upgrade.mjs).
+const UPGRADE_RUNNING = 'upgrade-running';
 // A project number: Resource Manager's `projects/<number>`, which the tag bindings' parents name.
 const PROJECT_NUMBER = /^\d{1,20}$/;
 const labelsOf = (targets: TagTarget[]) => targets.map((t) => t.label).join(', ');
@@ -913,8 +915,10 @@ export function createEngine(deps: EngineDeps) {
   // - then the verdict the API showed is made again from the router's answer now, and fails the step with its reason and
   //   sentence; a router already at the release, with no upgrade to it unfinished, ends the step (the CLI upgraded it);
   // - then the `upgrade` action is sent with the release's pin (never another digest) and who asked. A request the router
-  //   does not take is followed when its last upgrade runs to that version (the router answers its refusals with a code and
-  //   its words, not its reason, so its state says it), else fails with its words.
+  //   refuses with a reason (the router's `refused.reason`): `upgrade-running` is followed when its last upgrade, read
+  //   then, runs to that version; any other reason, or `upgrade-running` unconfirmed, fails the step with
+  //   `<reason>: <the router's words>`, as the verdict's failures read. A failure without a reason is followed when the
+  //   router's last upgrade runs to that version, else thrown as it is.
   // Then the router's last upgrade is read every 10 s, its step as the detail, for up to 16 minutes (the router ends one
   // itself after 15, so the end is the router's own): `done` for the release's version ends the step, with the version on
   // the router's record as an AWS upgrade writes it; `failed` for it fails the step with the router's error. Every failure
@@ -976,9 +980,15 @@ export function createEngine(deps: EngineDeps) {
       try {
         await invokeRouter(op, 'controller', { action: 'upgrade', version, digests, access, by: op.by });
       } catch (err) {
-        const state = await last().catch(() => null);
-        if (!runs(state)) throw err;
-        return follow(version, state!.step);
+        const reason = (err as { reason?: unknown }).reason;
+        const reasoned = typeof reason === 'string' && reason !== '';
+        if (!reasoned || reason === UPGRADE_RUNNING) {
+          const state = await last().catch(() => null);
+          if (runs(state)) return follow(version, state!.step);
+        }
+        if (!reasoned) throw err;
+        const { code } = err as { code?: unknown };
+        throw Object.assign(new Error(`${reason}: ${(err as Error).message}`), code !== undefined ? { code } : {}, { reason });
       }
       return follow(version, 'queued');
     }

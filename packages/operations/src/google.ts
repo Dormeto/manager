@@ -7,7 +7,8 @@ import { codedError, routerCaller, type GoogleRouter } from '@dormeto/fleet/rout
 
 type Source = { current(): Promise<{ connection: GoogleConnection; google: Google } | null> };
 
-// `invoke(router, payload, { timeoutMs })`: the router's answer; a `{refused}` answer thrown as an Error with its `code`.
+// `invoke(router, payload, { timeoutMs })`: the router's answer; a `{refused}` answer thrown as an Error with its `code`,
+// and its `reason` when the router says one.
 export function googleInvoker(source: Source, { env, routerVersion }: { env: string; routerVersion?: string | undefined }) {
   const calls = routerCaller({ google: { current: () => source.current(), env, routerVersion }, error: codedError });
   return async (router: GoogleRouter, payload: Record<string, unknown>, { timeoutMs }: { timeoutMs: number }): Promise<any> => calls.gcp(router, payload, { timeoutMs });

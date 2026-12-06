@@ -76,10 +76,12 @@ function compareVersions(a: string, b: string): number {
 }
 
 // What a router's `router` action answers in `upgrade` (absent on a router before the action): whether its install
-// allows upgrades, whose image it runs (null before any install record), its image's access digest, its last upgrade.
+// allows upgrades, whose image it runs (null before any install record), the version its install record names (absent
+// when it names none), its image's access digest, its last upgrade.
 export interface GoogleUpgradeAnswer {
   allowed?: boolean;
   image?: 'dormeto' | 'own' | null;
+  recorded?: string;
   access?: string;
   last?: unknown;
 }
@@ -99,12 +101,17 @@ export function googleUpgradeText(reason: GoogleUpgradeReason | string, project:
     default: return undefined;
   }
 }
+// Whether a router's answer reads its upgrade to `version` unfinished: its last upgrade failed for that version, and its
+// install record names another one.
+export function googleUpgradeUnfinished(answer: GoogleUpgradeAnswer | null | undefined, version: string): boolean {
+  const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
+  const recorded: unknown = answer?.recorded;
+  return typeof last === 'object' && last?.state === 'failed' && last.version === version && typeof recorded === 'string' && recorded !== '' && recorded !== version;
+}
 // Whether the manager upgrades a Google Cloud router, from one verdict for the API, the dashboard and the CLI: `answer` is
 // the `router` action's `upgrade`, `running` the router and the version it runs ('' when unknown: the router then says),
 // `pin` the release's file, `pinned` the manager's router version. Nothing is offered that the router then refuses for
 // what it is (its image, its grants, its access); an upgrade that runs is followed.
-// One case is offered that the router may refuse `not-newer`: a failed upgrade to the pin's version followed by the CLI's
-// install of it (the answer does not say which version the install record names).
 export function googleUpgrade(answer: GoogleUpgradeAnswer | null | undefined, running: { project: string; region: string; version: string }, pin: GooglePinFile, pinned: string | null | undefined): GoogleUpgradeVerdict {
   const no = (reason: GoogleUpgradeReason, version: string | null | undefined): GoogleUpgradeVerdict => {
     const text = googleUpgradeText(reason, running.project, running.region, version);
@@ -112,11 +119,12 @@ export function googleUpgrade(answer: GoogleUpgradeAnswer | null | undefined, ru
   };
   if (pin.version === null || pin.version !== pinned) return no('no-release', pinned);
   // At the pin's version or later: up to date, unless the router's last upgrade to that version reads failed while it
-  // runs it (its work gave up after the controller's swap, the install record still naming the version before): the router
-  // takes the same request again and finishes it, so the upgrade is offered, the router's other refusals holding.
+  // runs it and its install record (`recorded`) names another version (its work gave up after the controller's swap): the
+  // router takes the same request again and finishes it, so the upgrade is offered, the router's other refusals holding.
+  // A record at the pin's version (the CLI installed it after the failed upgrade) leaves nothing to finish: the router
+  // would refuse `not-newer`. So does an answer without `recorded`: every router with the action says it when it has one.
   const order = /^\d+\.\d+\.\d+/.test(running.version) ? compareVersions(pin.version, running.version) : 1;
-  const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
-  const unfinished = order === 0 && typeof last === 'object' && last?.state === 'failed' && last.version === pin.version;
+  const unfinished = order === 0 && googleUpgradeUnfinished(answer, pin.version);
   if (order <= 0 && !unfinished) return no('up-to-date', pin.version);
   if (!answer) return no('too-old', pin.version);
   if (answer.image === 'own') return no('own-image', pin.version);

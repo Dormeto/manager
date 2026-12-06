@@ -703,7 +703,7 @@ describe('Google Cloud routers', () => {
 
     it('offers the upgrade again where the router\'s answer is read, for a router at the release whose last upgrade to it failed; the list makes no call for it', async () => {
       const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again', by: 'ops@example.com', startedAt: 1 };
-      const m = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', { ...ALLOWED, last: lost }) });
+      const m = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', { ...ALLOWED, recorded: '0.44.0', last: lost }) });
       expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
       expect(m.actions()).toEqual([]);
       expect(json(await m.api(event('GET', `/api/routers/${NAME}`, 'dmt-admin'))).upgrade).toEqual({ possible: true, to: '0.45.0', last: lost });
@@ -712,13 +712,33 @@ describe('Google Cloud routers', () => {
       expect(m.created).toEqual([['upgrade-router', { account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0' }]]);
     });
 
+    it('does not offer it when the install record names the release (the CLI installed it after the failed upgrade), or the answer does not say: up to date, 409, and the mark cleared', async () => {
+      const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again', by: 'ops@example.com', startedAt: 1 };
+      for (const recorded of [{ recorded: '0.45.0' }, {}]) {
+        const m = manager({
+          pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.45.0' })], summaries: [summary('0.45.0')], connect: true,
+          controller: () => info('0.45.0', { ...ALLOWED, ...recorded, last: lost }),
+        });
+        expect(json(await m.api(event('GET', `/api/routers/${NAME}`, 'dmt-admin'))).upgrade).toEqual({ possible: false, reason: 'up-to-date', last: lost });
+        expect((await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }))).statusCode).toBe(409);
+        // The marked router is asked once by the list, which clears the mark: the record is at the release.
+        const marked = manager({
+          pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.45.0' })], summaries: [summary('0.45.0')], connect: true,
+          controller: () => info('0.45.0', { ...ALLOWED, ...recorded, last: lost }),
+        });
+        expect((await rowOf(marked)).upgrade).toMatchObject({ possible: false, reason: 'up-to-date' });
+        expect(marked.actions().map((a) => a.payload.action)).toEqual(['router']);
+        expect(marked.registry[0]).not.toHaveProperty('upgradeUnfinished');
+      }
+    });
+
     it('asks a reporting router at the release whose record is marked with an unfinished upgrade, offers it in its row, and clears the mark once the router no longer reads it failed', async () => {
       const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again', startedAt: 1 };
       let last: Record<string, unknown> = lost;
       let at = NOW;
       const m = manager({
         pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', upgradeUnfinished: '0.45.0' })], summaries: [summary('0.45.0')], connect: true,
-        controller: () => info('0.45.0', { ...ALLOWED, last }), now: () => at,
+        controller: () => info('0.45.0', { ...ALLOWED, recorded: '0.44.0', last }), now: () => at,
       });
       // The Overview's rows never ask: no verdict there until the answer is kept.
       const overview = json(await m.api({ ...event('GET', '/api/workloads', 'dmt-viewer'), queryStringParameters: { routers: '1' } })).routers.find((r: { name: string }) => r.name === NAME);

@@ -9,7 +9,7 @@ import type { InstalledRouter, Operation, WorkflowType } from '@dormeto/operatio
 import { GoogleError, type GoogleConnection, type ServiceAccount } from '@dormeto/google';
 import type { Refusal } from '@dormeto/google/router';
 // The commands that fix what the manager can't do on Google Cloud, as the watchdog's probe records them too.
-import { cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, googleUpgrade, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict, GOOGLE_UPGRADE_MINIMUM, below } from '@dormeto/fleet/clouds';
+import { cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, googleUpgrade, googleUpgradeUnfinished, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict, GOOGLE_UPGRADE_MINIMUM, below } from '@dormeto/fleet/clouds';
 import { googlePin as releasedGooglePin } from '@dormeto/fleet/google-pin';
 import { GOOGLE_CALL_MS, routerCaller, type GoogleCalls, type LambdaSend } from '@dormeto/fleet/router-call';
 import { STANDALONE_RECOMMENDABLE, STANDALONE_ROUTER, STANDALONE_ROUTERS, STANDALONE_WINDOWS, knowsIdleSignals, sentEtag, activityPlan, googleActivityPlan, type ActivityQuery, type GoogleBackend, type PlannedSignal, busyMinutes, signalValues, type ActivityBackend, type ActivitySettings, baselineHours, checkMinutesOf, descriptionProblem, summaryOf, type Description, type DescriptionKey, historyView, idleWindowAdvice, reporting, savingsOf, type Baseline, type Discounts, type Group, type HistoryEntry, type RouterSummary, type SavingsDay, type SavingsSettings, type SavingsSummary, type UpdateCheck, type UpdateResult, type IdleWindowAdvice, type StoppedItem, type WorkloadSummary } from '@dormeto/fleet';
@@ -1295,12 +1295,13 @@ export function createApi({
     if (alone.reason === 'up-to-date') return router.upgradeUnfinished === googlePin.version && !kept?.failed ? 'ask' : view(alone);
     return kept?.failed ? {} : 'ask';
   }
-  // The mark of an unfinished upgrade leaves the router's record once the router's answer no longer reads its last upgrade
-  // failed for that version (it was finished, or another install replaced it): its rows are then decided without a call.
+  // The mark of an unfinished upgrade leaves the router's record once the router's answer no longer reads that upgrade
+  // unfinished (the fleet's googleUpgradeUnfinished): its last upgrade no longer failed for that version, or its install
+  // record at that version (it was finished, or an install replaced it), or not said. Its rows are then decided without
+  // a call.
   async function settleUnfinished(router: Router, answer: GoogleUpgradeAnswer | null): Promise<void> {
     const mark = router.upgradeUnfinished;
-    const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
-    if (!mark || !google?.routers || (typeof last === 'object' && last?.state === 'failed' && last.version === mark)) return;
+    if (!mark || !google?.routers || googleUpgradeUnfinished(answer, mark)) return;
     try {
       const stored = (await google.routers.list()).find((r) => r.account === accountOfRouter(router) && r.region === router.region);
       if (stored?.upgradeUnfinished === mark) {

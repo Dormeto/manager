@@ -42,6 +42,8 @@ describe('routerCaller, an AWS router\'s function', () => {
     expect([err instanceof Failed, err.message, err.failure]).toEqual([true, 'workload demo was written by Terraform: set name in its workload module', { code: 'conflict' }]);
     const { send: bare } = answering({ refused: {} });
     expect((await failed(routerCaller({ error }).aws(bare, ARN, { action: 'status' }))).message).toBe('refused');
+    // No reason in the answer: none in the failure, not even an undefined one.
+    expect(Object.keys(err.failure)).toEqual(['code']);
   });
 
   it('throws a function error (a router before 0.37.0, or a failure) with its message and no code', async () => {
@@ -72,6 +74,13 @@ describe('routerCaller, a Google Cloud router\'s controller', () => {
   it('throws the router\'s refusal with its code, and the manager\'s refusal of the router with its refusal', async () => {
     const refused = fakeGoogle(() => json(200, { refused: { code: 'not_found', message: 'workload not configured: w' } }));
     expect((await failed(routerCaller({ google: calls(refused.google), error }).gcp(ROUTER, { action: 'status', workloadId: 'w' }))).failure).toEqual({ code: 'not_found' });
+    // A refusal that says its reason (a Google Cloud router's `upgrade`): the failure carries it beside the code.
+    const reasoned = fakeGoogle(() => json(200, { refused: { code: 'conflict', message: 'an upgrade to 0.45.0 is running', reason: 'upgrade-running' } }));
+    const running = await failed(routerCaller({ google: calls(reasoned.google), error }).gcp(ROUTER, { action: 'upgrade', version: '0.45.0' }));
+    expect([running.message, running.failure]).toEqual(['an upgrade to 0.45.0 is running', { code: 'conflict', reason: 'upgrade-running' }]);
+    // One that is no text is not a reason.
+    const odd = fakeGoogle(() => json(200, { refused: { code: 'conflict', message: 'm', reason: 3 } }));
+    expect(Object.keys((await failed(routerCaller({ google: calls(odd.google), error }).gcp(ROUTER, { action: 'upgrade' }))).failure)).toEqual(['code']);
     const old = await failed(routerCaller({ google: calls(refused.google), error }).gcp({ ...ROUTER, version: '0.39.0' }, { action: 'status' }));
     expect([old.message, old.failure]).toEqual([tooOldText('0.39.0', 'dormeto-dev', 'europe-west2', '0.40.0'), { refusal: 'router_too_old' }]);
     const none = await failed(routerCaller({ google: calls(null), error }).gcp(ROUTER, { action: 'status' }));
@@ -122,6 +131,9 @@ describe('codedError', () => {
   it('is an Error with the router\'s code, or the manager\'s refusal as its code, as the operations\' steps read it', () => {
     const coded = (failure: RouterFailure) => codedError('m', failure) as Error & { code?: string };
     expect([coded({ code: 'not_found' }).code, coded({ refusal: 'no_access' }).code, 'code' in coded({}), coded({}) instanceof Error, coded({}).message]).toEqual(['not_found', 'no_access', false, true, 'm']);
+    // The refusal's reason, when the router said one: its own property, absent otherwise.
+    const reasoned = codedError('m', { code: 'conflict', reason: 'upgrade-running' }) as Error & { code?: string; reason?: string };
+    expect([reasoned.code, reasoned.reason, 'reason' in coded({ code: 'conflict' }), 'reason' in coded({})]).toEqual(['conflict', 'upgrade-running', false, false]);
   });
 });
 

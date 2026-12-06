@@ -16,7 +16,9 @@ CLI script, of the same release).
   (`run.services.get`, `run.services.update`), on its own two Cloud Run services only. On the action `upgrade` it
   updates its waker, then its controller, to Dormeto's public image of a newer release, by the digest Dormeto's
   registry gives that release, and writes the install record. A revision that does not start is rolled back. It refuses a release whose install differs (new permissions, grants or resources), a
-  router on its own image, and a router not installed `--with upgrades`: those stay with the CLI. Off by default; the
+  router on its own image, and a router not installed `--with upgrades`: those stay with the CLI. Its `router` answer
+  says `upgrade`: whether it may, on which image, the version its install record names (`recorded`), its access
+  digest and its last upgrade; a refused `upgrade` says its reason (`refused.reason`) beside the code. Off by default; the
   manager gains no permission in the project.
 - **The manager upgrades a Google Cloud router that allows it (API and operations):** a release names the router's image beside its version (`packages/fleet/src/google-router.json`: the
   three multi-regions' digests and the access digest, written by the release). Each Google Cloud router in
@@ -29,18 +31,22 @@ CLI script, of the same release).
   is asked among the list's calls, and its answer, or that it did not answer, is kept a minute (an answer older
   than the manager's own record of the router is dropped). A row has no `upgrade` when the router had to be asked and
   did not answer, and, in the Overview's rows, which never ask, when nothing is kept. A router at the release whose
-  last upgrade to it failed is offered the upgrade again, the router finishing it: where its answer is read (its
+  last upgrade to it failed while its install record still names another version (`recorded` in the router's answer)
+  is offered the upgrade again, the router finishing it: where its answer is read (its
   details, the operation), and in the Routers list once the operation's `upgrade` step has ended failed after the
   router's upgrade failed or did not end. The step then marks the router's registry record (`upgradeUnfinished`,
   the version); a marked router at the release is asked like one behind it, and the mark goes when an upgrade ends
-  done or the router no longer reads its last upgrade failed for that version. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
+  done or the router no longer reads that upgrade unfinished. A router the CLI installed at the release after a
+  failed upgrade (its record at the release) is up to date, as is one whose answer has no `recorded`. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
   when the upgrade is possible, and 409 `conflict` with the sentence otherwise (it answered 400 "upgraded with the
   CLI"); administrators only, as on AWS. The operation runs `find router`, `lock router`, `upgrade`, `verify router`:
   it sends the router's `upgrade` action with the release's digests, reads the router's upgrade every 10 s for up to
   16 minutes (the router ends one itself after 15) with the router's step as its detail, ends as the router's upgrade
   to that version does, and records the version so the views show it before the router's next report. A step run
   again follows the upgrade that runs, and fails with the router's error when its own request failed, without a
-  second request. The POST asks the router again, whatever the views keep. An AWS router's upgrade is unchanged. From the CLI: `dormeto gcp routers upgrade`.
+  second request. A request the router refuses fails the step with the router's reason before its sentence
+  (`not-newer: …`, `access-change: …`); refused `upgrade-running`, the step follows the upgrade that runs to that
+  version. The POST asks the router again, whatever the views keep. An AWS router's upgrade is unchanged. From the CLI: `dormeto gcp routers upgrade`.
 - **The dashboard upgrades a Google Cloud router, or says why not:** Routers and a router's page read the API's
   `upgrade` and decide nothing. When it is possible, administrators have the Upgrade button AWS routers have, beside
   the version, to the version the API names; it starts the same operation, followed in Operations with its four

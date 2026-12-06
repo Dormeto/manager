@@ -21,7 +21,8 @@ const INSTALLED: InstalledRouter = {
 };
 const INSTALL = `dormeto gcp routers install --project ${PROJECT} --region ${REGION} --version 0.45.0`;
 const LOCK = `ROUTER#${PROJECT}#${REGION}`;
-const refused = (code: string, message: string) => Object.assign(new Error(message), { code });
+// A refusal as googleInvoker throws it: the router's code, and its reason when the router says one (router 0.45.0's `upgrade`).
+const refused = (code: string, message: string, reason?: string) => Object.assign(new Error(message), { code, ...(reason ? { reason } : {}) });
 type Last = { state: string; step?: string; error?: string; version?: string; startedAt?: number; from?: string; by?: string };
 
 // The router, as its actions answer (router gcp/src/actions.mjs, upgrade.mjs): `router` with its version and `upgrade`
@@ -223,6 +224,51 @@ describe('upgrading a Google Cloud router', () => {
     }
   });
 
+  it('names the reason before the router\'s words when the refusal says one, without reading the router\'s upgrade again', async () => {
+    const refusals: [string, string, string][] = [
+      ['conflict', 'not-newer', 'this router runs 0.45.0: 0.45.0 is not newer'],
+      ['conflict', 'registry-unreadable', 'Dormeto\'s registry did not answer for router 0.45.0 (HTTP 503): ask again, or dormeto gcp routers install'],
+      ['conflict', 'access-change', 'router 0.45.0 needs access this router does not have: dormeto gcp routers install'],
+      ['invalid', 'bad-request', 'digests.europe is not router 0.45.0\'s in europe-docker.pkg.dev/dormeto-releases/router/router'],
+    ];
+    for (const [code, reason, message] of refusals) {
+      // Even were its last upgrade read as running: the reason decides, and only upgrade-running is followed.
+      const s = setup({ send: () => { throw refused(code, message, reason); }, gets: [{ state: 'running', step: 'waker' }] });
+      const op = await s.create();
+      expect(await s.drive(op.id)).toEqual({ done: true, status: 'failed' });
+      expect((await s.records.getOperation(op.id))!.error).toBe(`upgrade: ${reason}: ${message}`);
+      expect(s.sent()).toHaveLength(1);
+      // Read once, before the request.
+      expect(s.read()).toHaveLength(1);
+      expect(await s.lockFree()).toBe(true);
+      expect(await s.records.getRouter(PROJECT, REGION)).toEqual(INSTALLED);
+    }
+  });
+
+  it('follows the upgrade that runs when the refusal\'s reason is upgrade-running and the router\'s upgrade confirms it; unconfirmed, the step fails with the reason', async () => {
+    const running = () => { throw refused('conflict', 'an upgrade to 0.45.0 is running', 'upgrade-running'); };
+    const s = setup({ send: running, gets: [{ state: 'running', step: 'waker' }, { state: 'running', step: 'controller' }, { state: 'done', step: 'done' }] });
+    const op = await s.create();
+    for (let i = 0; i < 3; i += 1) await s.engine.next(op.id);
+    expect((await s.stepsOf(op.id))[2]).toEqual(['upgrade', 'running', 'waker']);
+    expect(await s.drive(op.id)).toEqual({ done: true, status: 'succeeded' });
+    expect(s.sent()).toHaveLength(1);
+    expect((await s.records.getRouter(PROJECT, REGION))!.version).toBe('0.45.0');
+    // Another version's, one that ended meanwhile, or a read that fails: not this operation's to follow.
+    const unconfirmed: Parameters<typeof setup>[0][] = [
+      { gets: [{ state: 'running', step: 'waker', version: '0.44.9' }] }, { gets: [{ state: 'failed', step: 'waker', version: '0.44.9', error: 'old' }] }, { getFails: (n) => n === 2 },
+    ];
+    for (const options of unconfirmed) {
+      const other = setup({ ...options, send: () => { throw refused('conflict', 'another upgrade has just started', 'upgrade-running'); } });
+      const next = await other.create();
+      expect(await other.drive(next.id)).toEqual({ done: true, status: 'failed' });
+      expect((await other.records.getOperation(next.id))!.error).toBe('upgrade: upgrade-running: another upgrade has just started');
+      expect(other.read()).toHaveLength(2);
+      expect(await other.lockFree()).toBe(true);
+      expect(await other.records.getRouter(PROJECT, REGION)).toEqual(INSTALLED);
+    }
+  });
+
   it('follows an upgrade that already runs when the router refuses the request for it', async () => {
     const s = setup({ send: () => { throw refused('conflict', 'an upgrade to 0.45.0 is running'); }, gets: [{ state: 'running', step: 'waker' }, { state: 'running', step: 'controller' }, { state: 'done', step: 'done' }] });
     const op = await s.create();
@@ -319,7 +365,10 @@ describe('upgrading a Google Cloud router', () => {
     expect(earlier.sent()).toHaveLength(1);
     // The controller swapped, the work gave up before the install record: the router runs the release and reads its upgrade
     // failed. Not "already at the release": the request is sent, and the router finishes it.
-    const lost = setup({ version: '0.45.0', last: { state: 'failed', version: '0.45.0', step: 'health', error: 'the upgrade did not end: ask again', startedAt: T0 - 3_600_000 }, gets: [{ state: 'running', step: 'record' }, { state: 'done', step: 'done' }] });
+    const lost = setup({
+      version: '0.45.0', upgrade: { allowed: true, image: 'dormeto', access: 'acc-1', recorded: '0.44.0' },
+      last: { state: 'failed', version: '0.45.0', step: 'health', error: 'the upgrade did not end: ask again', startedAt: T0 - 3_600_000 }, gets: [{ state: 'running', step: 'record' }, { state: 'done', step: 'done' }],
+    });
     const op = await lost.create();
     expect(await lost.drive(op.id)).toEqual({ done: true, status: 'succeeded' });
     expect(lost.sent()).toEqual([{ action: 'upgrade', version: '0.45.0', digests: PIN.digests, access: 'acc-1', by: 'ops@example.com' }]);
@@ -368,6 +417,19 @@ describe('upgrading a Google Cloud router', () => {
       expect(s.sent()).toEqual([]);
       expect((await s.stepsOf(op.id))[2]).toEqual(['upgrade', 'done', 'router 0.45.0']);
       expect((await s.records.getRouter(PROJECT, REGION))!.version).toBe('0.45.0');
+    }
+    // A failed upgrade to the release, then the CLI's install of it: the install record names the release (or the router
+    // does not say which version it names), so nothing is left to finish and nothing is sent.
+    for (const recorded of [{ recorded: '0.45.0' }, {}]) {
+      const s = setup({
+        version: '0.45.0', upgrade: { allowed: true, image: 'dormeto', access: 'acc-1', ...recorded }, registered: { ...INSTALLED, upgradeUnfinished: '0.45.0' },
+        last: { state: 'failed', version: '0.45.0', step: 'health', error: 'the upgrade did not end: ask again', startedAt: T0 - 3_600_000 },
+      });
+      const op = await s.create();
+      expect(await s.drive(op.id)).toEqual({ done: true, status: 'succeeded' });
+      expect(s.sent()).toEqual([]);
+      expect((await s.stepsOf(op.id))[2]).toEqual(['upgrade', 'done', 'router 0.45.0']);
+      expect(await s.records.getRouter(PROJECT, REGION)).not.toHaveProperty('upgradeUnfinished');
     }
   });
 
