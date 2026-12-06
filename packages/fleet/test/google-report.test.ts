@@ -100,6 +100,17 @@ describe('a Google Cloud router\'s events, put on the manager\'s bus by the rout
     expect(await w.store.getWorkload(PROJECT, 'us-central1', 'web')).toBeNull();
   });
 
+  it('ingests a Workload listed (the router\'s answer to the report asked after an onboarding): the workload\'s row at once, under the source\'s project and region', async () => {
+    const w = world();
+    await w.report(relayed('Workload listed', { at: iso(T0 - 5 * S), workload: row('fresh', 'AWAKE'), router: 'dmtr-us-central1', region: 'us-central1', project: 'someone-else' }));
+    expect(w.ingested.map((e) => [e.account, e.region, e['detail-type'], e.detail.router, e.detail.workload.workloadId])).toEqual([
+      [PROJECT, REGION, 'Workload listed', { name: `dmtr-${REGION}`, region: REGION }, 'fresh'],
+    ]);
+    expect(await w.store.getWorkload(PROJECT, REGION, 'fresh')).toMatchObject({ router: `dmtr-${REGION}`, state: 'AWAKE', source: 'cli' });
+    expect(await w.store.getWorkload(PROJECT, 'us-central1', 'fresh')).toBeNull();
+    expect(w.logs).toEqual([]);
+  });
+
   it('ingests a Router checked as an AWS router\'s: its rows with their backend services and source cli, under the source\'s project and region', async () => {
     const w = world();
     await w.report(relayed('Router checked', checked(T0 - 10 * S, [row('web', 'AWAKE'), row('shop', 'ASLEEP')], undefined, undefined, {
@@ -160,7 +171,7 @@ describe('a Google Cloud router\'s events, put on the manager\'s bus by the rout
       `dormeto.router.gcp/${PROJECT.toUpperCase()}/${REGION}`, `dormeto.router.gcpx/${PROJECT}/${REGION}`,
     ];
     for (const source of malformed) await w.report(relayed('Workload state changed', change, { source }));
-    await w.report(relayed('Workload listed', { at: iso(T0), workload: row('web', 'AWAKE') }));
+    await w.report(relayed('Workload renamed', { at: iso(T0), workload: row('web', 'AWAKE') }));
     await w.report({ ...relayed('Workload state changed', change), detail: [change] });
     expect(w.ingested).toEqual([]);
     expect(w.logs.map(([event, data]) => [event, data.source, data.reason])).toEqual([

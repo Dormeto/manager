@@ -275,9 +275,13 @@ if (!router) {
       else if (!active.length && theirs) mismatches.push(`${context(t)}: ours none, the router's ${JSON.stringify(theirs)}`);
       else if (theirs) {
         if (active.some((o) => o.kind !== theirs.kind)) mismatches.push(`${context(t)}: kinds differ, ours ${JSON.stringify(active)}, the router's ${JSON.stringify(theirs)}`);
-        const latest = Math.max(...active.map((o) => o.start));
-        if (latest !== theirs.start || !active.some((o) => o.start === theirs.start && o.window === theirs.window)) {
-          mismatches.push(`${context(t)}: the router's occurrence ${JSON.stringify(theirs)} is not our latest of ${JSON.stringify(active)}`);
+        // The router's occurrence is named by the last start of its kind inside it: an occurrence that started after the
+        // latest active one and already ended (a shorter window inside a longer one) keeps the name, so it never goes back.
+        const since = Math.max(...active.map((o) => o.start));
+        const inside = ours.filter((o) => o.kind === theirs.kind && o.start >= since && o.start <= t);
+        const latest = Math.max(...inside.map((o) => o.start));
+        if (latest !== theirs.start || !inside.some((o) => o.start === theirs.start && o.window === theirs.window)) {
+          mismatches.push(`${context(t)}: the router's occurrence ${JSON.stringify(theirs)} is not our last start inside ${JSON.stringify(active)}`);
         }
         // A nap's wake mode, in a joined gap the first occurrence's: never when any active one says so.
         const wake = theirs.kind === 'nap' ? (active.some((o) => o.wake === 'never') ? 'never' : 'header') : undefined;

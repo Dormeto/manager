@@ -19,6 +19,12 @@ CLI script, of the same release).
   ended, which undid a Nap or a Wake a person had made in between. So did removing or reordering windows during an
   occurrence, since an occurrence was told by its window's place in the list. An occurrence now keeps its identity until a
   window starts, and is told by its start. A window of the other kind ending inside one still hands back to it, as before.
+- **A Google Cloud workload onboarded through the manager is listed at once:** the Google Cloud router now answers the
+  `report` the manager asks after an onboarding, as an AWS router does: it puts the workload's row on the manager's bus (one
+  `Workload listed` event, with its hour's credentials), and the manager ingests it under the router's project and region.
+  The onboarding ends `in the manager now`. It needs the router of this release: an older one answers `unknown action:
+  report`, and the workload shows at its next check, within 5 minutes, as before. A workload onboarded with `dormeto gcp
+  workloads onboard` still shows at the next check.
 
 ## 0.25.0 — 2026-11-22
 

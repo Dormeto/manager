@@ -16,8 +16,9 @@ import { actOnRouter, GOOGLE_CALL_MS } from './router-call.js';
 import { settingsDocument, type SettingsJson } from './settings-json.js';
 
 export { GOOGLE_SOURCE_PREFIX, googleSourceOf, googleSourceParts };
-// The detail types a Google Cloud router puts on the bus (an AWS router's two).
-export const REPORTED = new Set(['Router checked', 'Workload state changed']);
+// The detail types a Google Cloud router puts on the bus: an AWS router's three (`Workload listed` answers the `report` the
+// manager asks after an onboarding).
+export const REPORTED = new Set(['Router checked', 'Workload state changed', 'Workload listed']);
 
 type Json = Record<string, any>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -35,6 +36,8 @@ export function googleEvent(router: { account: string; region: string; name?: st
     const block = isObject(detail.router) ? detail.router : {};
     return { account, region, 'detail-type': detailType, detail: { ...detail, router: { ...block, name, region } } };
   }
+  // AWS's listed detail names its router as a block, as a check's does.
+  if (detailType === 'Workload listed') return { account, region, 'detail-type': detailType, detail: { at: detail.at, workload: detail.workload, router: { name, region } } };
   const { id: _id, ...rest } = detail;
   return { account, region, 'detail-type': detailType, detail: { ...rest, router: name, region } };
 }
