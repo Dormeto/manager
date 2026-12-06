@@ -5,6 +5,16 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
+## Unreleased
+
+- **A repair no longer undoes a nap's or a wake's own switch (router):** the onboarder's drift repair read every state
+  but AWAKE as "the route goes to the waker". When a nap was given up (a request came in during it), the controller put
+  the route back to the application while the state was still NAPPING; a repair at that moment, started by the
+  CloudTrail event of the nap's own switch, sent it to the waker again, and the workload went FAILED after 120 s, then
+  recovered (seen once on an EKS workload). The repair now leaves the route alone while a workload is NAPPING or
+  WAKING, as the controller's check does: a real drift then is repaired at the next check, at most 5 minutes later.
+  Backend tags are still restored at once.
+
 ## 0.25.0 — 2026-11-22
 
 Router 0.42.0. Access: apply the access module or the AWS CLI script of this release again in every member account:
