@@ -5,7 +5,10 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
-## Unreleased
+## 0.26.0 — 2026-12-06
+
+Router 0.43.0. Access: nothing to apply again (the access and organization modules, the AWS CLI script, the routers'
+boundary and Kubernetes rights are unchanged).
 
 - **A repair no longer undoes a nap's or a wake's own switch (router):** the onboarder's drift repair read every state
   but AWAKE as "the route goes to the waker". When a nap was given up (a request came in during it), the controller put
