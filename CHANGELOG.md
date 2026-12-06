@@ -14,6 +14,11 @@ CLI script, of the same release).
   recovered (seen once on an EKS workload). The repair now leaves the route alone while a workload is NAPPING or
   WAKING, as the controller's check does: a real drift then is repaired at the next check, at most 5 minutes later.
   Backend tags are still restored at once.
+- **A schedule's occurrence applies once (router, both clouds):** with two windows of one kind, the later one shorter and
+  ending inside the first (awake 08:00 to 12:00 and awake 09:00 to 10:00), the occurrence applied again when the shorter one
+  ended, which undid a Nap or a Wake a person had made in between. So did removing or reordering windows during an
+  occurrence, since an occurrence was told by its window's place in the list. An occurrence now keeps its identity until a
+  window starts, and is told by its start. A window of the other kind ending inside one still hands back to it, as before.
 
 ## 0.25.0 — 2026-11-22
 
