@@ -9,6 +9,7 @@ import type { WorkloadSummary } from '@dormeto/fleet';
 import type { InstalledRouter } from '@dormeto/fleet/registry';
 import { scanProject } from '../src/gcp-scan.js';
 import type { GooglePort } from '../src/google.js';
+import { idleReadAtOf } from '../src/idle-share.js';
 import { planRun, scanAccount } from '../src/run.js';
 import type { DiscoveredRule, StandaloneRule } from '../src/types.js';
 import { config, filter } from './fixtures.js';
@@ -160,6 +161,39 @@ describe('a Google Cloud project\'s standalone step', () => {
     expect(await statusOf()).toEqual(before);
     const pairs = (await s.store.getAccountScan(PROJECT))!.result!.pairs;
     expect(pairs.flatMap((p) => p.problems ?? [])).toEqual(['Cloud SQL instances not listed: the discovery account may not call cloudsql.instances.list (run dormeto gcp connect again: it gives the discovery account the permissions of this release)']);
+  });
+
+  // As an AWS account's step (standalone-run.test.ts): a share the scan did not read holds the time it was read.
+  it('dates the share of the Cloud SQL candidates by the scan that read it while their list is refused, and of every standalone candidate once the scan is off', async () => {
+    const s = setup({ cfg: config({ regions: ['*'], standalone: 'on', filters: [filter('dev', [{ accountIds: [PROJECT] }])] }) });
+    await s.ready;
+    const w = standaloneProject();
+    w.points[`db:${PROJECT}:orders`] = () => 0;
+    w.points[`vm:${ZONE}/build-agent`] = () => 0.01;
+    s.deps.google = port(w, ROWS);
+    const step = async () => {
+      s.advance(HOUR);
+      const { runId } = await planRun(s.deps, { source: 'manual' });
+      return { runId, written: (await scanAccount(s.deps, { runId, account: PROJECT })).written };
+    };
+    const shares = async () => {
+      const state = await s.store.getAccountScan(PROJECT);
+      const found = Object.fromEntries((await s.store.accountCandidates(PROJECT)).map((c) => [c.id, c]));
+      return [path('instances/orders'), path(`zones/${ZONE}/instances/build-agent`)].map((id) => [found[id]!.idleHours7d, found[id]!.idleReadAt, idleReadAtOf(found[id]!, state)]);
+    };
+    const first = await step();
+    expect(await shares()).toEqual([[168, undefined, first.runId], [168, undefined, first.runId]]);
+    w.sqlError = new GoogleError({ status: 403, reason: 'IAM_PERMISSION_DENIED', message: 'denied', host: 'sqladmin.googleapis.com' });
+    const second = await step();
+    // orders, and no other Cloud SQL candidate (reports and the replica have no share): written once.
+    expect([second.written, await shares()]).toEqual([1, [[168, first.runId, first.runId], [168, undefined, second.runId]]]);
+    const third = await step();
+    expect([third.written, await shares()]).toEqual([0, [[168, first.runId, first.runId], [168, undefined, third.runId]]]);
+
+    await s.store.putConfig(config({ regions: ['*'], filters: [filter('dev', [{ accountIds: [PROJECT] }])] }), 'admin@example.com');
+    await step();
+    expect(await shares()).toEqual([[168, first.runId, first.runId], [168, third.runId, third.runId]]);
+    expect([(await step()).written, await shares()]).toEqual([0, [[168, first.runId, first.runId], [168, third.runId, third.runId]]]);
   });
 
   it('turned off, the standalone candidates go out of scope, never gone', async () => {

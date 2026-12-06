@@ -95,9 +95,10 @@ export interface RuleRef {
 }
 
 // A candidate's idle share over the last 7 days: its idle hours and its requests, null when never read. idleReadAt: when a share
-// the scan kept was read (the cloud's metrics failed, the stored share stays); absent on a share the scan read itself, which
-// its region's scan dates (idle-share.ts idleReadAtOf).
-export interface IdleShare { idleHours7d: number | null; requests7d: number | null; idleReadAt?: string }
+// the last scan of its region did not read was read (the cloud's metrics failed, its kind was not listed, the standalone scan
+// is off, the candidate is gone: the stored share stays); absent on a share the scan read itself, which its region's scan
+// dates (idle-share.ts idleReadAtOf). idleUndated: such a kept share with no time known, which no scan dates.
+export interface IdleShare { idleHours7d: number | null; requests7d: number | null; idleReadAt?: string; idleUndated?: true }
 
 // An HTTP candidate: an application target group with every rule forwarding to it (id = target group ARN), or a rule that
 // forwards to no single application target group (id = rule ARN). It has no `kind` (absent means HTTP).
@@ -123,7 +124,8 @@ export interface ScannedRule {
   workloadId?: string;
   idleHours7d: number | null;
   requests7d: number | null;
-  idleReadAt?: string; // a share the last scan kept (the cloud's metrics failed): when it was read (IdleShare)
+  idleReadAt?: string; // a share the last scan of its region did not read: when it was read (IdleShare)
+  idleUndated?: true; // such a share with no time known
   // Google Cloud: the id is the backend service's path; targetGroup holds its name, loadBalancer the URL map's, region the
   // URL map's or `global`, and the AWS-only fields (targetGroupArn, loadBalancerArn, listener, priority) are absent.
   backendService?: string;
@@ -151,7 +153,8 @@ export interface StandaloneRule {
   reason?: string;
   workloadId?: string;
   idleHours7d: number | null; // by the default signals of its type (null: never read)
-  idleReadAt?: string; // a share the last scan kept (the cloud's metrics failed): when it was read (IdleShare)
+  idleReadAt?: string; // a share the last scan of its region did not read: when it was read (IdleShare)
+  idleUndated?: true; // such a share with no time known
   // An HTTP candidate's fields, absent.
   loadBalancer?: never; loadBalancerArn?: never; listener?: never; priority?: never; conditions?: never; hosts?: never;
   targetGroup?: never; targetGroupArn?: never; rules?: never; requests7d?: never; backendService?: never; urlMap?: never; lb?: never;

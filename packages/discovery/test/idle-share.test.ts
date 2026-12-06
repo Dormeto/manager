@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { idleReadAtOf, idleUnread, keptShare } from '../src/idle-share.js';
+import { idleReadAtOf, idleUnread, keptShare, unreadShare } from '../src/idle-share.js';
 
 describe('an idle share the cloud\'s metrics did not give', () => {
   it('is said in one text for both clouds, with the cloud\'s error, in the standalone candidates\' words', () => {
@@ -25,7 +25,11 @@ describe('an idle share the cloud\'s metrics did not give', () => {
 
   it('keeps the stored share with the time it was read; no time without a share, and nulls for one never stored', () => {
     expect(keptShare({ idleHours7d: 120, requests7d: 40, idleReadAt: '2026-10-03T12:00:00.000Z' })).toEqual({ idleHours7d: 120, requests7d: 40, idleReadAt: '2026-10-03T12:00:00.000Z' });
-    expect(keptShare({ idleHours7d: 0, requests7d: 1200 })).toEqual({ idleHours7d: 0, requests7d: 1200 });
+    // A share with no time known: said so, which no later scan of its region may date (a candidate gone before a scan stored
+    // its time, back while the metrics fail).
+    expect(keptShare({ idleHours7d: 0, requests7d: 1200 })).toEqual({ idleHours7d: 0, requests7d: 1200, idleUndated: true });
+    expect(keptShare({ idleHours7d: 0, requests7d: 1200, idleUndated: true })).toEqual({ idleHours7d: 0, requests7d: 1200, idleUndated: true });
+    expect(keptShare({ idleHours7d: 9, requests7d: 3, idleUndated: true, idleReadAt: '2026-10-03T12:00:00.000Z' })).toEqual({ idleHours7d: 9, requests7d: 3, idleReadAt: '2026-10-03T12:00:00.000Z' });
     expect(keptShare({ idleHours7d: null, requests7d: null, idleReadAt: '2026-10-03T12:00:00.000Z' })).toEqual({ idleHours7d: null, requests7d: null });
     expect(keptShare(undefined)).toEqual({ idleHours7d: null, requests7d: null });
   });
@@ -40,5 +44,18 @@ describe('an idle share the cloud\'s metrics did not give', () => {
     // Gone: its region's later scans did not read it; a share kept before it went keeps its time.
     expect(idleReadAtOf({ ...c, goneAt: '2026-10-04T12:00:00.000Z' }, scan)).toBeUndefined();
     expect(idleReadAtOf({ ...c, goneAt: '2026-10-04T12:00:00.000Z', idleReadAt: '2026-10-01T12:00:00.000Z' }, scan)).toBe('2026-10-01T12:00:00.000Z');
+    // A kept share with no time known: none, whatever its region's scans say since.
+    expect(idleReadAtOf({ ...c, idleUndated: true }, scan)).toBeUndefined();
+  });
+
+  // lifecycle.ts: a stored candidate a scan of its region did not find or did not look for.
+  it('a share its region\'s scan did not read is a kept one: the time of the scan before, its own when it has one, said undated with none known', () => {
+    const before = { regions: { 'eu-west-1': { scannedAt: '2026-10-04T12:00:00.000Z', emptyRuns: 0 } } };
+    const c = { id: 'a', region: 'eu-west-1', idleHours7d: 100 };
+    expect(unreadShare(c, before)).toEqual({ ...c, idleReadAt: '2026-10-04T12:00:00.000Z' });
+    expect(unreadShare({ ...c, region: 'eu-west-3' }, before)).toEqual({ ...c, region: 'eu-west-3', idleUndated: true });
+    expect(unreadShare(c, null)).toEqual({ ...c, idleUndated: true });
+    // Nothing to add: the same candidate, which the run then does not write.
+    for (const same of [{ ...c, idleReadAt: '2026-10-01T12:00:00.000Z' }, { ...c, idleUndated: true as const }, { ...c, idleHours7d: null }]) expect(unreadShare(same, before)).toBe(same);
   });
 });

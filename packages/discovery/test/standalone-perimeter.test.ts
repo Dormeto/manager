@@ -87,6 +87,32 @@ describe('the lifecycle of a standalone candidate', () => {
     expect(nextCandidates({ previous: previous(stored), results: ok([], ['rds-instance']), inventory: INVENTORY, config: cfg, now: T + 1000 })).toEqual([]);
   });
 
+  // A share no scan reads any more is a kept one (idle-share.ts): without its time, each later scan of its region would date it.
+  it('holds the time its idle share was read once its kind cannot be read or the standalone scan is off, written once', () => {
+    const scan = { regions: { 'eu-west-1': { scannedAt: '2026-10-03T12:00:00.000Z', emptyRuns: 0 } } };
+    const stored = first(standalone({ idleHours7d: 150 }));
+    const [unlisted, ...none] = nextCandidates({ previous: previous(stored), results: ok([], ['rds-instance']), inventory: INVENTORY, config: cfg, now: T + 1000, scan });
+    expect([unlisted, none]).toEqual([{ ...stored, idleReadAt: '2026-10-03T12:00:00.000Z' }, []]);
+    expect(nextCandidates({ previous: previous(unlisted!), results: ok([], ['rds-instance']), inventory: INVENTORY, config: cfg, now: T + 2000, scan: { regions: { 'eu-west-1': { scannedAt: '2026-10-04T12:00:00.000Z', emptyRuns: 0 } } } })).toEqual([]);
+
+    const off = { ...cfg, standalone: 'off' as const };
+    const [out] = nextCandidates({ previous: previous(stored), results: ok([]), inventory: INVENTORY, config: off, now: T + 1000, scan });
+    expect([out!.status, out!.idleHours7d, out!.idleReadAt]).toEqual(['out-of-scope', 150, '2026-10-03T12:00:00.000Z']);
+    expect(nextCandidates({ previous: previous(out!), results: ok([]), inventory: INVENTORY, config: off, now: T + 2000, scan })).toEqual([]);
+    // Off since before a scan stored the time (0.28.0 or earlier): its status does not change, its share gets its time.
+    const { idleReadAt: _t, ...since } = out!;
+    expect(nextCandidates({ previous: previous(since as AnyCandidate), results: ok([]), inventory: INVENTORY, config: off, now: T + 2000, scan })).toEqual([out]);
+    // No scan state for its region: no time is known, and none is to be found later.
+    const [undated] = nextCandidates({ previous: previous(stored), results: ok([], ['rds-instance']), inventory: INVENTORY, config: cfg, now: T + 1000, scan: null });
+    expect([undated!.idleReadAt, undated!.idleUndated]).toEqual([undefined, true]);
+  });
+
+  it('gone, keeps the time its idle share was read: its region\'s scan before', () => {
+    const scan = { regions: { 'eu-west-1': { scannedAt: '2026-10-03T12:00:00.000Z', emptyRuns: 0 } } };
+    const [gone] = nextCandidates({ previous: previous(first(standalone({ idleHours7d: 150 }))), results: ok([]), inventory: INVENTORY, config: cfg, now: T + 1000, scan });
+    expect([gone!.status, gone!.idleHours7d, gone!.idleReadAt]).toEqual(['gone', 150, '2026-10-03T12:00:00.000Z']);
+  });
+
   it('is out of scope once the standalone scan is off, a managed one pending offboarding, never gone', () => {
     const off = { ...cfg, standalone: 'off' as const };
     const [plain] = nextCandidates({ previous: previous(first(standalone())), results: ok([]), inventory: INVENTORY, config: off, now: T + 1000 });

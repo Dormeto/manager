@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { idleReadAtOf, keptShare } from '../src/idle-share.js';
 import { finalizeRun, planRun, runDiscovery, scanAccount } from '../src/run.js';
 import { A, B, C, config, filter, rule } from './fixtures.js';
 import { HOUR, setup } from './run-fakes.js';
@@ -207,6 +208,44 @@ describe('runDiscovery', () => {
     const fourth = await runDiscovery(s.deps, { source: 'manual' });
     expect(fourth.targets.map((t) => t.problems)).toEqual([undefined, undefined]);
     expect('idleReadAt' in (await stored())['eu-west-1']!).toBe(false);
+  });
+
+  // The review of the row: a candidate gone holds no share its region's scans read, so the scan that finds it again while
+  // CloudWatch fails must not date its stored share.
+  it('gives a candidate gone, then back while CloudWatch fails, the time its share was read before it went; none when no scan stored it, and the failing scans date none', async () => {
+    const s = setup({ cfg: config({ regions: ['eu-west-1'], filters: [filter('a', [{ accountIds: [A.id] }])] }) });
+    await s.ready;
+    const id = `rule-${A.id}-eu-west-1`;
+    let found: 'read' | 'absent' | 'unread' = 'read';
+    s.deps.scan = async (_c, where, options) => {
+      if (found === 'absent') return [];
+      if (found === 'read') return [rule({ id, account: where.account, region: where.region, idleHours7d: 100, requests7d: 9 })];
+      options!.onProblems?.(['the idle share of 1 HTTP candidate could not be read: ThrottlingException: Rate exceeded']);
+      return [rule({ id, account: where.account, region: where.region, ...keptShare((await options!.storedIdle()).get(id)) })];
+    };
+    const stored = async () => (await s.store.accountCandidates(A.id))[0]!;
+    const dated = async () => idleReadAtOf(await stored(), await s.store.getAccountScan(A.id));
+    const next = async (now: typeof found) => {
+      found = now;
+      s.advance(24 * HOUR);
+      const run = await planRun(s.deps, { source: 'manual' });
+      const { written } = await scanAccount(s.deps, { runId: run.runId, account: A.id });
+      await finalizeRun(s.deps, run);
+      return written;
+    };
+    const first = await runDiscovery(s.deps, { source: 'manual' });
+    // Gone: written for it, with the time of the scan that read its share.
+    expect([await next('absent'), (await stored()).status, (await stored()).idleReadAt]).toEqual([1, 'gone', first.startedAt]);
+    expect([await next('unread'), (await stored()).status, (await stored()).idleHours7d, (await stored()).idleReadAt, await dated()]).toEqual([1, 'pending-onboarding', 100, first.startedAt, first.startedAt]);
+    expect([await next('unread'), await dated()]).toEqual([0, first.startedAt]);
+
+    // Gone under 0.28.0 or earlier, which stored no time: its share comes back undated, and stays so while CloudWatch fails.
+    const { idleReadAt: _t, status: _s, ...old } = await stored();
+    await s.store.putCandidates([{ ...old, status: 'gone', statusReason: 'not found in the last scan', goneAt: first.startedAt }] as never);
+    expect([await next('unread'), (await stored()).status, (await stored()).idleHours7d, (await stored()).idleUndated, 'idleReadAt' in (await stored()), await dated()]).toEqual([1, 'pending-onboarding', 100, true, false, undefined]);
+    expect([await next('unread'), (await stored()).idleUndated, await dated()]).toEqual([0, true, undefined]);
+    // CloudWatch answers: the share is the scan's, which dates it.
+    expect([await next('read'), 'idleUndated' in (await stored()), await dated()]).toEqual([1, false, (await s.store.getAccountScan(A.id))!.regions['eu-west-1']!.scannedAt]);
   });
 
   it('scans at most 8 pairs at a time', async () => {

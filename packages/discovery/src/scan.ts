@@ -2,7 +2,7 @@
 // eligible, ineligible and why), its host names and tags, and how idle its target group was over the last 7 days.
 // Ported from the router discovery (router lambda/src/lib/candidates.mjs).
 import { errorText } from './error-text.js';
-import { idleUnread, keptShare } from './idle-share.js';
+import { idleUnread, keptShare, keptStandaloneShare } from './idle-share.js';
 import type { BackendKind, DiscoveredRule, IdleShare, RuleRef, ScannedRule } from './types.js';
 import { refused, standaloneRules, type StandaloneReport } from './standalone.js';
 import { standaloneIdle } from './standalone-idle.js';
@@ -397,8 +397,7 @@ export async function scanRegion(ports: ScanPorts, where: { account: string; reg
     const { shares, failed } = await standaloneIdle(ports.cloudwatch, read, { now });
     const kept = failed.length ? (await storedIdle?.()) ?? new Map<string, IdleShare>() : new Map<string, IdleShare>();
     for (const c of read) {
-      const { idleHours7d, idleReadAt } = shares.has(c.id) ? { idleHours7d: shares.get(c.id)!, idleReadAt: undefined } : keptShare(kept.get(c.id));
-      Object.assign(c, { idleHours7d }, idleReadAt ? { idleReadAt } : {});
+      Object.assign(c, shares.has(c.id) ? { idleHours7d: shares.get(c.id)! } : keptStandaloneShare(kept.get(c.id)));
     }
     for (const f of failed) {
       found.problems.push(`the idle share of ${f.ids.length} standalone candidate${f.ids.length === 1 ? '' : 's'} could not be read: ${f.error}`);

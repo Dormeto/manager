@@ -2,7 +2,8 @@
 // the last successful scan; history of status changes; a failed pair changes nothing.
 import { cloudOf, type Cloud } from '@dormeto/fleet/clouds';
 import { decide } from './filters.js';
-import { isStandalone, type Account, type AnyCandidate, type DiscoveryConfig, type OrgInventory, type PairResult, type Status } from './types.js';
+import { unreadShare } from './idle-share.js';
+import { isStandalone, type Account, type AccountScan, type AnyCandidate, type DiscoveryConfig, type OrgInventory, type PairResult, type Status } from './types.js';
 
 const HISTORY = 20;
 
@@ -58,13 +59,18 @@ const differs = (a: AnyCandidate, b: AnyCandidate) => a.status !== b.status || a
 const pairKey = (account: string, region: string) => `${account}/${region}`;
 
 // C: the kind of candidates the caller holds (HTTP only, or both).
-export function nextCandidates<C extends AnyCandidate = AnyCandidate>({ previous, results, inventory, config, now }: {
+// scan: the account's scan state before these results (a step's). With it, a stored candidate whose pair answered without
+// reading its idle share (its kind not listed, the standalone scan off, the candidate gone) holds the time that share was
+// read, written once (idle-share.ts): the API dates a share by its region's last scan otherwise.
+export function nextCandidates<C extends AnyCandidate = AnyCandidate>({ previous, results, inventory, config, now, scan }: {
   previous: Map<string, C>;
   results: PairResult[];
   inventory: OrgInventory;
   config: DiscoveryConfig;
   now: number;
+  scan?: Pick<AccountScan, 'regions'> | null;
 }): C[] {
+  const unread = scan === undefined ? <T extends AnyCandidate>(c: T) => c : <T extends AnyCandidate>(c: T) => unreadShare(c, scan);
   const at = new Date(now).toISOString();
   const accounts = new Map(inventory.accounts.map((a) => [a.id, a]));
   const accountOf = (id: string, fallback?: AnyCandidate): Account => accounts.get(id) ?? { id, name: fallback?.accountName ?? id, ouPath: fallback?.ouPath ?? [], tags: {} };
@@ -94,25 +100,30 @@ export function nextCandidates<C extends AnyCandidate = AnyCandidate>({ previous
 
   const succeeded = new Set(results.filter((r) => r.ok).map((r) => pairKey(r.account, r.region)));
   // The kinds a standalone scan could not read, by pair: their stored candidates stay as they were.
-  const unread = new Map(results.filter((r) => r.ok && r.unread?.length).map((r) => [pairKey(r.account, r.region), r.unread!]));
-  for (const prev of (previous as Map<string, AnyCandidate>).values()) {
-    if (seen.has(prev.id)) continue;
-    const key = pairKey(prev.account, prev.region);
-    if (isStandalone(prev) && unread.get(key)?.includes(prev.backend.kind)) continue;
+  const unlisted = new Map(results.filter((r) => r.ok && r.unread?.length).map((r) => [pairKey(r.account, r.region), r.unread!]));
+  for (const stored of (previous as Map<string, AnyCandidate>).values()) {
+    if (seen.has(stored.id)) continue;
+    const key = pairKey(stored.account, stored.region);
+    // Its pair answered and its share was not read: a kept share from now on (a pair not scanned, or failed, moves no time).
+    const prev = succeeded.has(key) && !stored.goneAt ? unread(stored) : stored;
+    if (isStandalone(prev) && unlisted.get(key)?.includes(prev.backend.kind)) {
+      if (prev !== stored) out.push(prev);
+      continue;
+    }
     // The standalone scan turned off looks for none: decided again (out of scope), never gone.
     if (succeeded.has(key) && !(isStandalone(prev) && config.standalone !== 'on')) {
       // Scanned without it: deleted (or no longer an application load balancer rule).
       if (prev.goneAt) continue;
       const { status: _s, statusReason: _r, history: _h, ...rest } = prev;
-      out.push(settle({ ...rest, goneAt: at }, prev, at));
+      out.push(settle({ ...rest, goneAt: at }, stored, at));
     } else if (!attempted.has(key) || succeeded.has(key)) {
       // Not scanned at all (perimeter change), or a standalone candidate while the standalone scan is off: decide again
       // from what the last scan saw.
       const account = accountOf(prev.account, prev);
       const decision = outsidePerimeter(prev, accounts, config, inventory) ?? decide(config, account, prev, inventory);
       const { status: _s, statusReason: _r, history: _h, ...rest } = prev;
-      const next = settle({ ...rest, scope: decision.scope, scopeReason: decision.reason }, prev, at);
-      if (differs(next, prev)) out.push(next);
+      const next = settle({ ...rest, scope: decision.scope, scopeReason: decision.reason }, stored, at);
+      if (differs(next, stored) || prev !== stored) out.push(next);
     }
     // Attempted and failed: unchanged.
   }

@@ -2558,14 +2558,15 @@ export function createApi({
     if (cloudOf(account) !== 'gcp') return typeof w.targetGroupArn === 'string' ? w.targetGroupArn : null;
     return typeof w.backendService === 'string' ? googleServicePath(account, 'backendServices', w.backendService, w.lb as WorkloadSummary['lb'], region) : null;
   }
-  // When candidates' idle shares were read (discovery idle-share.ts): the time a share holds when a scan kept it, else its
-  // region's last scan, from its account's scan state, read once an account and only then (one by one: the API's role has no
-  // BatchGetItem). A state that can't be read gives no time, never an error.
+  // When candidates' idle shares were read (discovery idle-share.ts): the time a share holds when the last scan of its region
+  // did not read it (a kept share; none when it is undated), else its region's last scan, from its account's scan state, read
+  // once an account and only then (one by one: the API's role has no BatchGetItem). A state that can't be read gives no
+  // time, never an error.
   function idleDates(store: DiscoveryStore) {
     const scans = new Map<string, Promise<AccountScan | null>>();
     const scanOf = (account: string) => scans.get(account) ?? scans.set(account, (async () => store.getAccountScan(account))().catch(() => null)).get(account)!;
-    return async (c: Pick<AnyCandidate, 'account' | 'region' | 'idleHours7d' | 'idleReadAt' | 'goneAt'>): Promise<{ idleReadAt?: string }> => {
-      const dated = typeof c.idleHours7d === 'number' && !c.idleReadAt && !c.goneAt;
+    return async (c: Pick<AnyCandidate, 'account' | 'region' | 'idleHours7d' | 'idleReadAt' | 'idleUndated' | 'goneAt'>): Promise<{ idleReadAt?: string }> => {
+      const dated = typeof c.idleHours7d === 'number' && !c.idleReadAt && !c.idleUndated && !c.goneAt;
       const idleReadAt = idleReadAtOf(c, dated ? await scanOf(c.account) : null);
       return idleReadAt ? { idleReadAt } : {};
     };

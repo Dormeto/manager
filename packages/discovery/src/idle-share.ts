@@ -9,16 +9,35 @@ export const idleUnread = (count: number, error: string): string =>
   `the idle share of ${count} HTTP candidate${count === 1 ? '' : 's'} could not be read: ${error}`;
 
 // The share a scan keeps for a candidate its cloud's metrics did not answer for: the stored one with the time it was read, or
-// none; no time without a share to date.
+// none; no time without a share to date. A share with no time known is said undated (a candidate gone before a scan stored
+// the time, back while the metrics fail): the scans that keep it must not date it.
 export function keptShare(stored: IdleShare | undefined): IdleShare {
-  const { idleReadAt, ...share } = stored ?? { idleHours7d: null, requests7d: null };
-  return idleReadAt && typeof share.idleHours7d === 'number' ? { ...share, idleReadAt } : share;
+  const { idleReadAt, idleUndated: _undated, ...share } = stored ?? { idleHours7d: null, requests7d: null };
+  if (typeof share.idleHours7d !== 'number') return share;
+  return idleReadAt ? { ...share, idleReadAt } : { ...share, idleUndated: true };
 }
+
+// A standalone candidate's: it has no requests.
+export function keptStandaloneShare(stored: IdleShare | undefined): Omit<IdleShare, 'requests7d'> {
+  const { requests7d: _requests, ...share } = keptShare(stored);
+  return share;
+}
+
+type Dated = Pick<AnyCandidate, 'region' | 'idleHours7d' | 'idleReadAt' | 'idleUndated' | 'goneAt'>;
 
 // When a candidate's idle share was read: the time it holds when a scan kept the share, else its region's last scan, which the
 // account's scan state dates (a run writes only the candidates that changed, scale design §5). None without a share, in a
-// region the state does not name, or once gone (its region's scans no longer read it).
-export function idleReadAtOf(c: Pick<AnyCandidate, 'region' | 'idleHours7d' | 'idleReadAt' | 'goneAt'>, scan: Pick<AccountScan, 'regions'> | null | undefined): string | undefined {
+// region the state does not name, for a kept share with no time known, or once gone (its region's scans no longer read it).
+export function idleReadAtOf(c: Dated, scan: Pick<AccountScan, 'regions'> | null | undefined): string | undefined {
   if (typeof c.idleHours7d !== 'number') return undefined;
-  return c.idleReadAt ?? (c.goneAt ? undefined : scan?.regions?.[c.region]?.scannedAt);
+  return c.idleReadAt ?? (c.goneAt || c.idleUndated ? undefined : scan?.regions?.[c.region]?.scannedAt);
+}
+
+// A stored candidate a scan of its region did not read the share of (lifecycle.ts: its kind not listed, the standalone scan
+// off, the candidate gone): its share is a kept one from then on. before: the account's scan state before that scan, which
+// dates the last one that read it. The same candidate when there is nothing to add: the run then writes nothing.
+export function unreadShare<C extends Dated>(c: C, before: Pick<AccountScan, 'regions'> | null | undefined): C {
+  if (typeof c.idleHours7d !== 'number' || c.idleReadAt || c.idleUndated) return c;
+  const idleReadAt = idleReadAtOf(c, before);
+  return idleReadAt ? { ...c, idleReadAt } : { ...c, idleUndated: true };
 }

@@ -18,7 +18,7 @@ import type { WorkloadSummary } from '@dormeto/fleet';
 import { GoogleError } from '@dormeto/google';
 import { errorText } from './error-text.js';
 import { idleOfProject } from './gcp-idle.js';
-import { idleUnread, keptShare } from './idle-share.js';
+import { idleUnread, keptStandaloneShare } from './idle-share.js';
 import { idleTargetOf, listCloudSql, standaloneIdleOf, standaloneRules, type Backing, type GInstance, type GManager, type SqlInstance, type StandaloneRow } from './gcp-standalone.js';
 import type { GooglePort } from './google.js';
 import type { BackendKind, Candidate, DiscoveredRule, IdleShare, ResourceKind, ScannedRule, StandaloneRule } from './types.js';
@@ -619,8 +619,7 @@ export async function scanProject(port: Pick<GooglePort, 'call'>, { project, man
   const share = await standaloneIdleOf(call, { project, now, targets: read.map((r) => idleTargetOf(r, instances.map((i) => i.item))) });
   const storedShare = new Map(stored.map((c) => [c.id, shareOf(c)]));
   for (const r of read) {
-    const { idleHours7d, idleReadAt } = share.shares.has(r.id) ? { idleHours7d: share.shares.get(r.id)!, idleReadAt: undefined } : keptShare(storedShare.get(r.id));
-    Object.assign(r, { idleHours7d }, idleReadAt ? { idleReadAt } : {});
+    Object.assign(r, share.shares.has(r.id) ? { idleHours7d: share.shares.get(r.id)! } : keptStandaloneShare(storedShare.get(r.id)));
   }
   for (const f of share.failed) {
     problems.push(`the idle share of ${f.ids.length} standalone candidate${f.ids.length === 1 ? '' : 's'} could not be read: ${f.error}`);

@@ -259,11 +259,12 @@ const storedShare = (c: AnyCandidate, state: AccountScan | null): IdleShare => {
 const scannedRegion = (regions: AccountScan['regions'], region: string, rules: DiscoveredRule[], at: string) => {
   regions[region] = { scannedAt: at, emptyRuns: rules.length ? 0 : (regions[region]?.emptyRuns ?? 0) + 1, skippedRuns: 0 };
 };
-function stepEnd({ previous, stored = previous, results, reported = results, skipped, error, inventory, config, now }: {
+// state: the account's scan state before the step, which dates the shares the step did not read (lifecycle.ts).
+function stepEnd({ previous, stored = previous, results, reported = results, skipped, error, inventory, config, now, state }: {
   previous: Map<string, AnyCandidate>; stored?: Map<string, AnyCandidate>; results: PairResult[]; reported?: PairResult[];
-  skipped: { reason: string; pairs: number }[]; error: string | undefined; inventory: OrgInventory; config: DiscoveryConfig; now: number;
+  skipped: { reason: string; pairs: number }[]; error: string | undefined; inventory: OrgInventory; config: DiscoveryConfig; now: number; state: AccountScan | null;
 }): { changed: AnyCandidate[]; result: AccountResult; ok: boolean } {
-  const changed = nextCandidates({ previous, results, inventory, config, now }).filter((c) => {
+  const changed = nextCandidates({ previous, results, inventory, config, now, scan: state }).filter((c) => {
     const before = stored.get(c.id);
     return !before || canonical(before) !== canonical(c);
   });
@@ -412,7 +413,7 @@ export async function scanAccount(deps: RunDeps, { runId, account, only }: { run
     for (const region of new Set([...previous.values()].map((c) => c.region))) results.push({ account, region, ok: false, error, rules: [], ms: 0 });
   }
 
-  const { changed, result, ok } = stepEnd({ previous, stored, results, reported, skipped, error, inventory, config, now: now() });
+  const { changed, result, ok } = stepEnd({ previous, stored, results, reported, skipped, error, inventory, config, now: now(), state });
   if (only) await deps.store.replaceCandidates(changed, [...stored.values()]);
   else await deps.store.putCandidates(changed);
   if (superseded.length) {
@@ -487,7 +488,7 @@ async function scanProjectStep(deps: RunDeps, { runId, account, at, config, inve
     scannedRegion(regions, p.region, rules, at);
   }
 
-  const { changed, result, ok } = stepEnd({ previous: new Map(stored.map((c) => [c.id, c])), results, skipped, error, inventory, config, now: now() });
+  const { changed, result, ok } = stepEnd({ previous: new Map(stored.map((c) => [c.id, c])), results, skipped, error, inventory, config, now: now(), state });
   await deps.store.putCandidates(changed);
   await deps.store.putAccountScan({ account, scannedAt: at, regions, runId, result, ...(access ? { access } : {}) });
   return { account, ok, written: changed.length };

@@ -2,7 +2,8 @@
 // no load balancer scanned every run, what the scan could not read said in the run, and the candidates of a kind it could
 // not read kept as they were.
 import { describe, expect, it } from 'vitest';
-import { runDiscovery } from '../src/run.js';
+import { idleReadAtOf } from '../src/idle-share.js';
+import { finalizeRun, planRun, runDiscovery, scanAccount } from '../src/run.js';
 import type { StandaloneRule } from '../src/types.js';
 import { A, config, filter } from './fixtures.js';
 import { HOUR, setup } from './run-fakes.js';
@@ -69,6 +70,52 @@ describe('a run with the standalone scan', () => {
     };
     const run = await runDiscovery(s.deps, { source: 'manual' });
     expect([run.status, run.targets]).toEqual(['ok', [{ account: A.id, region: 'eu-west-1', status: 'ok', ms: 0, rules: 0, problems: [IDLE, PROBLEM] }]]);
+  });
+
+  // The API dates a share by its region's last scan unless the candidate holds its time (idle-share.ts): a share a scan did not
+  // read holds it, or every later scan of the region would date it again.
+  it('dates the idle share of a candidate whose kind the scan could not read by the scan that read it, written once', async () => {
+    const s = setup({ cfg: perimeter('on') });
+    await s.ready;
+    s.deps.scan = async () => [{ ...db, idleHours7d: 150 }];
+    const first = await runDiscovery(s.deps, { source: 'manual' });
+    const stored = async () => (await s.store.accountCandidates(A.id))[0]!;
+    expect('idleReadAt' in (await stored())).toBe(false);
+    s.deps.scan = async (_c, _where, options) => {
+      options?.onStandalone?.({ problems: [PROBLEM], unread: ['rds-instance', 'rds-cluster'] });
+      return [];
+    };
+    for (const written of [1, 0, 0]) {
+      s.advance(24 * HOUR);
+      const run = await planRun(s.deps, { source: 'manual' });
+      expect(await scanAccount(s.deps, { runId: run.runId, account: A.id })).toEqual({ account: A.id, ok: true, written });
+      await finalizeRun(s.deps, run);
+      const c = await stored();
+      expect([c.status, c.idleHours7d, c.idleReadAt, idleReadAtOf(c, await s.store.getAccountScan(A.id))]).toEqual(['pending-onboarding', 150, first.startedAt, first.startedAt]);
+    }
+    // Listed and read again: the share is that scan's, its own time gone.
+    s.advance(24 * HOUR);
+    s.deps.scan = async () => [{ ...db, idleHours7d: 140 }];
+    const last = await runDiscovery(s.deps, { source: 'manual' });
+    expect([(await stored()).idleHours7d, 'idleReadAt' in (await stored()), idleReadAtOf(await stored(), await s.store.getAccountScan(A.id))]).toEqual([140, false, last.startedAt]);
+  });
+
+  it('dates the idle share of the standalone candidates by the scan that read it once the scan is turned off, with no write of its own', async () => {
+    const s = setup({ cfg: perimeter('on') });
+    await s.ready;
+    s.deps.scan = async () => [{ ...db, idleHours7d: 150 }];
+    const first = await runDiscovery(s.deps, { source: 'manual' });
+    await s.store.putConfig(perimeter('off'), 'admin@example.com');
+    s.deps.scan = async () => [];
+    // Written once, for its status: its share's time goes with it.
+    for (const written of [1, 0, 0]) {
+      s.advance(24 * HOUR);
+      const run = await planRun(s.deps, { source: 'manual' });
+      expect(await scanAccount(s.deps, { runId: run.runId, account: A.id })).toEqual({ account: A.id, ok: true, written });
+      await finalizeRun(s.deps, run);
+      const [c] = await s.store.accountCandidates(A.id);
+      expect([c!.status, c!.idleHours7d, c!.idleReadAt, idleReadAtOf(c!, await s.store.getAccountScan(A.id))]).toEqual(['out-of-scope', 150, first.startedAt, first.startedAt]);
+    }
   });
 
   it('decides the standalone candidates out of scope once it is turned off, without scanning for them', async () => {

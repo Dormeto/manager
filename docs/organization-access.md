@@ -30,12 +30,17 @@ onboarded by its router, whose own roles start and stop it.
 
 A region whose CloudWatch fails (a throttling, a role without `cloudwatch:GetMetricData`) is scanned all the same: its
 candidates keep the idle share they had (none if they never had one), and the run says it on the region, with CloudWatch's
-error, once an error: `the idle share of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded` (a
-standalone candidate's likewise, `… of 3 standalone candidates …`). Such a run is still `ok`: the Discovery view lists the
-lines under the last run ("The last run read these accounts and regions without all it should"), `GET /api/discovery`
-gives them as the target's `problems`, and the discovery function logs `CloudWatchIdleFailed`. A candidate's `idleReadAt`
-(`GET /api/discovery/candidates`, and a workload's row and view) says when its idle share was read: at its region's last
-scan, or earlier for a share a scan kept; the idle bar's tooltip says it, and that the last run did not read it.
+error cut at 300 characters, once an error: `the idle share of 5 HTTP candidates could not be read: ThrottlingException:
+Rate exceeded`. A standalone candidate's share says the same words, a line a failed batch with the error whole (`… of 3
+standalone candidates …`). Such a run is still `ok`: the Discovery view lists the lines under the last run ("The last run
+read these accounts and regions without all it should"), `GET /api/discovery` gives them as the target's `problems`, and
+the discovery function logs
+`CloudWatchIdleFailed`. A candidate's `idleReadAt` (`GET /api/discovery/candidates`, and a workload's row and view) says
+when its idle share was read: at its region's last scan, or, for a share that scan did not read, at the scan that read it
+(a share kept because CloudWatch failed, a standalone candidate's whose kind could not be listed or whose scan is turned
+off, a candidate gone). It is absent where no time is known, as for a candidate found again while CloudWatch fails
+after it was gone under an earlier version (`idleUndated: true` on the candidate). The idle bar's tooltip says the time,
+and that the last run did not read the share.
 
 The routers' events go to the manager's bus (`dmt-<env>-manager`). Its policy admits the organization's principals (the
 manager's account alone without an organization) for the sources `dormeto.router` and `aws.elasticloadbalancing` (the
@@ -119,7 +124,7 @@ the manager. The manager never changes a Google Cloud IAM policy, and no `gcloud
   candidate keeps the idle share it had (none if it never had one), and the run says it on each region whose candidates
   were not read (`global` for a global load balancer's), with Google's error, as an AWS region's: `the idle share of 5
   HTTP candidates could not be read: Permission monitoring.timeSeries.list denied` (the run is still `ok`; the log line is
-  `GoogleIdleFailed`). Its `idleReadAt` says when the share was read. A project whose Compute Engine is turned off has
+  `GoogleIdleFailed`). Its `idleReadAt` says when the share was read, as an AWS candidate's does. A project whose Compute Engine is turned off has
   nothing to find; one that fails (a failed read, `projects.search` itself) is recorded in the run and no candidate of it
   becomes `gone`. A region Compute Engine answers unreachable fails where a candidate is stored or a candidate's backend
   is, and is no error elsewhere (some regions answer so on every call). A project that leaves the scopes has its

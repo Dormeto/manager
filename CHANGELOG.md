@@ -14,16 +14,23 @@ CLI script, of the same release).
   says it where it says what a scan could not read, the target's `problems` (`GET /api/discovery`, the Discovery view's
   notice under the last run): on the AWS region, and on each region of the project whose candidates were not read
   (`global` for a global load balancer's), once an error, with the cloud's error cut at 300 characters: `the idle share
-  of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded`, the text a standalone candidate's share
-  already had. A run with only such problems is still `ok`, and the log lines stay.
+  of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded`. These are the words a standalone
+  candidate's share already had; that text is unchanged, a line a failed batch with the error whole. A run with only
+  such problems is still `ok`, and the log lines stay; a refresh after an event says them in the log only, as it does
+  the standalone scan's.
 - **A candidate's idle share says when it was read:** `idleReadAt` (an addition to `GET /api/discovery/candidates`, and
   to a workload's row asked with `idle=1` and its view, which show its candidate's share): the time of its region's
-  last scan, or an earlier one for a share a scan kept because the cloud's metrics failed; absent without a share, for
-  a candidate gone, and where the time is not known. The idle bar's tooltip says it (`Read 3 h ago (…)`), adding `the
-  last discovery run did not read it` in the Discovery view when the share is older than the last run; a workload's
-  7-day bar says it after its hours without requests. A run still writes only the candidates that changed: a
-  candidate's item holds the time only while its share is a kept one, the others are dated by their account's scan
-  state.
+  last scan, or, for a share that scan did not read, of the scan that read it. Such a kept share is one the cloud's
+  metrics failed for, a standalone candidate's whose kind could not be listed or whose scan is turned off, and a
+  candidate gone, which keeps the time of its last reading. It is absent without a share, and where no time is known:
+  a region no scan state names, a candidate gone under an earlier version, and such a candidate found again while the
+  metrics fail, whose share is kept undated (`idleUndated: true` on the candidate) so that no later scan dates it. The
+  idle bar's tooltip says it (`Read 3 h ago (…)`), adding `the last discovery run did not read it` in the Discovery
+  view when the share is older than the last run; a workload's 7-day bar says it after its hours without requests. A
+  run still writes only the candidates that changed: a candidate's item holds the time only while its share is a kept
+  one (it is written once when that starts and once when it ends), the others are dated by their account's scan state.
+  A share already kept when this version is installed (by 0.28.0 or earlier, which stored no time) is dated by the last
+  scan before the upgrade until it is read again, so it can read more recent than it is.
 - **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
   a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
   the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check last
