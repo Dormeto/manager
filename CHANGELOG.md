@@ -39,13 +39,19 @@ CLI script, of the same release).
   scan before the upgrade until it is read again, so it can read more recent than it is.
 - **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
   a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
-  the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check last
-  read, with no read of their own: they are as old as the last check, and after a wake the estimate counts from the
-  wake alone until the check's first read (the idle window plus 210 s), so it is then the earliest the nap can be.
+  the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check keeps on
+  the run (when it last read the requests and the last one it counted, one write a check), with no read of the
+  status's own, and say only what a check read: a read counts since the last wake and for two checks (10 minutes).
+  `lastRequestAt` is null without a request in the window the check reads, or when the requests are not read: from a
+  wake until the idle window and 210 s have passed, while the workload is paused, while a schedule keeps it awake, or
+  while the router's settings cannot be read. `nap` is the estimate from such a read; from a wake to the first read,
+  the wake's estimate while it is ahead; null otherwise.
 - **AWS: what a failed workload's release stopped (router):** when the check stops a failed workload whose backends
-  still run, its event names what it stopped and the instances it hibernated, as a nap's does and as Google Cloud's
-  release does. The hours it then sleeps are priced in the savings instead of listed as not priced. A workload found
-  stopped by someone else still names nothing.
+  still run, its event names what it stopped (`stopped`) and the instances it hibernated, as a nap's does and as
+  Google Cloud's release does (cause `failed-released`, or `manager` for a person's nap of a failed standalone
+  workload). The hours it then sleeps are priced in the savings instead of listed as not priced. A release that finds
+  nothing running, after a nap that failed once it had scaled a group or a service to 0, names nothing: that sleep
+  stays not described. A workload found stopped by someone else still names nothing.
 
 ## 0.28.0 — 2026-12-06
 
