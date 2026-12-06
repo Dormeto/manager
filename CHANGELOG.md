@@ -24,6 +24,15 @@ CLI script, of the same release).
   7-day bar says it after its hours without requests. A run still writes only the candidates that changed: a
   candidate's item holds the time only while its share is a kept one, the others are dated by their account's scan
   state.
+- **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
+  a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
+  the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check last
+  read, with no read of their own: they are as old as the last check, and after a wake the estimate counts from the
+  wake alone until the check's first read (the idle window plus 210 s), so it is then the earliest the nap can be.
+- **AWS: what a failed workload's release stopped (router):** when the check stops a failed workload whose backends
+  still run, its event names what it stopped and the instances it hibernated, as a nap's does and as Google Cloud's
+  release does. The hours it then sleeps are priced in the savings instead of listed as not priced. A workload found
+  stopped by someone else still names nothing.
 
 ## 0.28.0 — 2026-12-06
 
