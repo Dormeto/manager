@@ -208,9 +208,15 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   its next check reports another ETag, and the fleet function pushes it again (`ManagerSettingsPushed`), once a check (its
   first chunk); a silent router gets it from the watchdog's probe.
 - **What stays with the CLI:** every change of an IAM policy, a backend service or a cluster. `install-router` for a project
-  and `upgrade-router` and `uninstall-router` for a Google Cloud router answer 400 with the `dormeto gcp routers install`
-  or `uninstall` command, and the Routers view shows them instead of its AWS buttons. The router's install, upgrade and
-  uninstall, `--request-logs` and a GKE workload's Kubernetes access are CLI commands (`dormeto gcp`). A workload the CLI
+  and `uninstall-router` for a Google Cloud router answer 400 with the `dormeto gcp routers install` or `uninstall`
+  command, and the Routers view shows them instead of its AWS buttons. The router's install and uninstall,
+  `--request-logs` and a GKE workload's Kubernetes access are CLI commands (`dormeto gcp`).
+- **A Google Cloud router's upgrade:** `upgrade-router` is accepted (202) when the router's `upgrade` verdict in the
+  routers' views is `possible` (the release names its image in `packages/fleet/src/google-router.json`, and the router
+  was installed `--with upgrades`, on Dormeto's image, with the release's access); the router then upgrades itself
+  and the operation follows it (`find router`, `lock router`, `upgrade`, `verify router`). Otherwise it answers 409
+  `conflict` with the verdict's sentence, which ends with the `dormeto gcp routers install` command: that upgrade
+  stays with the CLI. A workload the CLI
   onboarded is renamed, tagged and set through the manager and, a VM or managed instance group one, offboarded; a GKE workload and one whose
   onboarding turned request logs on are not: their offboarding fails at `locate`, before anything changes, with `dormeto gcp
   workloads offboard <id> --project <p> --region <r>`. The offboarding removes the tag `dormeto/managed` the onboarding

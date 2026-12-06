@@ -2,7 +2,8 @@
 // time by the Step Functions workflow (`next` until done, waiting as asked), each step idempotent; `fail` releases what the
 // operation holds. Steps act in the target account and region through `target` (DmtCommandRole).
 import { GoogleError, tagTargets, type TagTarget, type Tags } from '@dormeto/google';
-import { cloudOf, googlePath, googleServicePath, installCommand, isAccount, isRegion, routerTooOld, tooOldText } from '@dormeto/fleet/clouds';
+import { cloudOf, googlePath, googleServicePath, googleUpgrade, installCommand, isAccount, isRegion, routerTooOld, tooOldText, type GooglePinFile, type GoogleUpgradeAnswer } from '@dormeto/fleet/clouds';
+import { googlePin as releasedGooglePin } from '@dormeto/fleet/google-pin';
 import { GOOGLE_CALL_MS } from '@dormeto/fleet/router-call';
 import { RESOURCE_KIND_TEXT, STANDALONE_ROUTER, STANDALONE_ROUTERS } from '@dormeto/fleet/idle-signals';
 import { exclusionCriterion, isStandalone, matches, restatus, type AnyCandidate, type Candidate, type DiscoveryStore, type Exclusion, type StandaloneCandidate, GOOGLE_RESOURCE_PATH, notListed, standaloneOnboardRefusal } from '@dormeto/discovery';
@@ -83,6 +84,9 @@ export interface EngineDeps {
   // Google Cloud: a router's controller (`invoke`, refusals thrown with their `code`) and the tag bindings, both through the
   // connection's Google instance; absent where the manager has no Google Cloud wiring.
   google?: { invoke(router: RouterRef, payload: Record<string, unknown>, options: { timeoutMs: number }): Promise<any>; tags: Tags };
+  // The Google Cloud router image of the manager's release, which an upgrade sends (the fleet's google-router.json when none:
+  // the tests give theirs).
+  googlePin?: GooglePinFile;
   start(op: Operation): Promise<string>; // starts the workflow execution, returns its ARN
   now?: () => number;
   newId?: () => string;
@@ -134,6 +138,8 @@ const PLANS: Record<WorkflowType, string[]> = {
 const GOOGLE_PLANS: Partial<Record<WorkflowType, string[]>> = {
   onboard: ['find router', 'slot', 'lock load balancer', 'preview', 'tag', 'onboard', 'verify', 'candidate'],
   offboard: ['locate', 'slot', 'lock load balancer', 'pause', 'wait awake', 'offboard', 'untag', 'candidate'],
+  // The router upgrades itself (router upgrade design 2026-12-06 §6.2): the manager sends its `upgrade` action and follows it.
+  'upgrade-router': ['find router', 'lock router', 'upgrade', 'verify router'],
 };
 const onGoogle = (target: Record<string, string>) => cloudOf(target.account ?? '') === 'gcp';
 const planOf = (type: WorkflowType, target: Record<string, string>) => (onGoogle(target) ? GOOGLE_PLANS[type] : undefined) ?? PLANS[type];
@@ -141,6 +147,11 @@ const planOf = (type: WorkflowType, target: Record<string, string>) => (onGoogle
 // operations function runs 360 s), the others within GOOGLE_CALL_MS, 10 s (a cold Cloud Run start).
 const GOOGLE_ONBOARDER_ACTIONS = new Set(['preview', 'onboard', 'offboard']);
 const GOOGLE_ONBOARDER_MS = 300_000;
+// A Google Cloud router's upgrade of itself: its request reads Dormeto's registry before it answers (60 s); its last upgrade
+// is then read every 10 s for up to 12 minutes (the router gives one up after 15).
+const GOOGLE_UPGRADE_REQUEST_MS = 60_000;
+const UPGRADE_READ_S = 10;
+const UPGRADE_MAX = 12 * MINUTE;
 // A project number: Resource Manager's `projects/<number>`, which the tag bindings' parents name.
 const PROJECT_NUMBER = /^\d{1,20}$/;
 const labelsOf = (targets: TagTarget[]) => targets.map((t) => t.label).join(', ');
@@ -213,7 +224,9 @@ export function createEngine(deps: EngineDeps) {
     return deps.google;
   };
   const googleCall = (router: RouterRef, payload: Record<string, unknown>) =>
-    google().invoke(router, payload, { timeoutMs: GOOGLE_ONBOARDER_ACTIONS.has(String(payload.action)) ? GOOGLE_ONBOARDER_MS : GOOGLE_CALL_MS });
+    google().invoke(router, payload, {
+      timeoutMs: GOOGLE_ONBOARDER_ACTIONS.has(String(payload.action)) ? GOOGLE_ONBOARDER_MS : payload.action === 'upgrade' && payload.op !== 'get' ? GOOGLE_UPGRADE_REQUEST_MS : GOOGLE_CALL_MS,
+    });
   const callRouter = async (router: RouterRef, payload: Record<string, unknown>) => (router.cloud === 'gcp' ? googleCall(router, payload)
     : (await deps.target(router.account, router.region)).invoke(router.controller, payload));
   // A Google Cloud router an exclusion's step passes over for the rest of its run (Google Cloud manager design §8): one
@@ -890,6 +903,71 @@ export function createEngine(deps: EngineDeps) {
     return (await access(op)).invoke(arn, payload);
   };
 
+  // A Google Cloud router's upgrade of itself (router upgrade design 2026-12-06 §6.2), under the router's lock. A first run
+  // makes the verdict the API showed again, from the router's answer now and the release's pin, and fails with its reason
+  // and sentence; then sends the `upgrade` action with that pin (never another digest) and who asked. The next runs read the
+  // router's last upgrade every 10 s, its step as the detail, for up to 12 minutes: `done` ends the step, with the version on
+  // the router's record as an AWS upgrade writes it; `failed` fails it with the router's error. A request the router does
+  // not take is followed when its last upgrade runs (another request's, or this step's own before a crash: the router
+  // answers its refusals with a code and its words, not its reason, so its state says it), else fails with its words.
+  // A router already at the release (this step's upgrade, ended before it ran again) ends the step. Every failure is
+  // thrown: the operation's end frees the lock.
+  async function upgradeGoogleRouter(op: Operation): Promise<Outcome> {
+    const router = op.context.router as RouterRef;
+    const [project, region] = [op.target.account!, op.target.region!];
+    const pin = deps.googlePin ?? releasedGooglePin;
+    // The version on the router's record from now: the views show it before the router's next report.
+    const record = async (version: string, build: string | undefined) => {
+      const installed = await records.getRouter(project, region);
+      if (installed) await records.putRouter({ ...installed, version, ...(build !== undefined ? { build } : {}), installedAt: iso(now()) });
+    };
+    const last = async () => await invokeRouter(op, 'controller', { action: 'upgrade', op: 'get' }) as { state?: string; step?: string; error?: string; version?: string } | null;
+    const following = op.context.upgrade as { version: string; sentAt: number; step: string } | undefined;
+    if (!following) {
+      const info = await invokeRouter(op, 'controller', { action: 'router' }) as { router?: { version?: string; build?: string }; upgrade?: GoogleUpgradeAnswer } | null;
+      const running = typeof info?.router?.version === 'string' ? info.router.version : router.version ?? '';
+      const verdict = googleUpgrade(info?.upgrade ?? null, { project, region, version: running }, pin, deps.settings.routerVersion);
+      if (!verdict.possible && verdict.reason === 'up-to-date') {
+        await record(running, info?.router?.build);
+        return { status: 'done', detail: `router ${running}` };
+      }
+      if (!verdict.possible) throw new Error(`${verdict.reason}: ${verdict.text}`);
+      // Possible: the pin is a release's, the manager's router version.
+      const { version, digests, access } = pin as Extract<GooglePinFile, { version: string }>;
+      let step = 'queued';
+      try {
+        await invokeRouter(op, 'controller', { action: 'upgrade', version, digests, access, by: op.by });
+      } catch (err) {
+        const state = await last().catch(() => null);
+        if (state?.state !== 'running') throw err;
+        step = state.step ?? step;
+      }
+      op.context.upgrade = { version, sentAt: now(), step };
+      return { status: 'wait', seconds: UPGRADE_READ_S, detail: step, changed: true };
+    }
+    // While its controller is replaced, the router may not answer: read again until the limit.
+    let state: Awaited<ReturnType<typeof last>> = null;
+    let detail: string;
+    try {
+      state = await last();
+      following.step = state?.step ?? following.step;
+      detail = following.step;
+    } catch (err) {
+      detail = `${following.step}: no answer (${(err as Error).message})`;
+    }
+    if (state?.state === 'done') {
+      const info = await invokeRouter(op, 'controller', { action: 'router' }).catch(() => null) as { router?: { version?: string; build?: string } } | null;
+      const version = typeof info?.router?.version === 'string' ? info.router.version : following.version;
+      await record(version, info?.router?.build);
+      return { status: 'done', detail: `router ${version}` };
+    }
+    if (state?.state === 'failed') throw new Error(state.error ?? `the router's upgrade failed at ${following.step}`);
+    if (now() - following.sentAt > UPGRADE_MAX) {
+      throw new Error(`the router's upgrade has not ended after ${UPGRADE_MAX / MINUTE} minutes (${detail}): upgrade again once the router says how it ended, or ${installCommand(project, region, following.version)}`);
+    }
+    return { status: 'wait', seconds: UPGRADE_READ_S, detail };
+  }
+
   // The new workload in the manager at once (vision refusals design §2): a router 0.37.0 or later publishes its row; an
   // older one, or one of unknown version, is not asked (an unknown action is a Lambda error for it). A failed report
   // never fails the onboarding: the router's next check lists the workload.
@@ -961,7 +1039,7 @@ export function createEngine(deps: EngineDeps) {
         return { status: 'done' };
       }
       case 'find router': {
-        if (op.type === 'onboard' && onGoogle(op.target)) return findGoogleRouter(op);
+        if ((op.type === 'onboard' || op.type === 'upgrade-router') && onGoogle(op.target)) return findGoogleRouter(op);
         const router = await routerOf(op);
         const where = `${op.target.account}/${op.target.region}`;
         if (op.type === 'install-router') {
@@ -1103,6 +1181,8 @@ export function createEngine(deps: EngineDeps) {
         const text = (c: (typeof checks)[number]) => `cluster ${c.cluster}: ${!c.reachable ? `unreachable (${c.reason})` : c.allowed ? 'reachable, every right' : `missing ${c.missing?.length ? c.missing.join('; ') : c.reason}`}`;
         return { status: 'done', detail: checks.map(text).join('; ') };
       }
+      case 'upgrade':
+        return upgradeGoogleRouter(op);
       case 'verify router': {
         const info = await invokeRouter(op, 'controller', { action: 'router' });
         return { status: 'done', detail: `router ${info?.router?.version} build ${info?.router?.build}` };
