@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BACKEND_KINDS, DIMENSIONS, STATUSES, visibleStatuses, cursorPages, readCursor, firstStatus, latestOnly, idleColor, idleShare, idleText, ruleLines, statusChanges, statusColor, statusHelp, statusLabel, statusTransitions, targetText } from '../src/discovery';
+import { BACKEND_KINDS, DIMENSIONS, STATUSES, visibleStatuses, cursorPages, readCursor, firstStatus, latestOnly, idleColor, idleReadText, idleShare, idleStale, idleText, ruleLines, statusChanges, statusColor, statusHelp, statusLabel, statusTransitions, targetText } from '../src/discovery';
+import { exactTime } from '../src/format';
 
 describe('discovery format', () => {
   it('has a label and a color for every status, pending ones first', () => {
@@ -42,6 +43,24 @@ describe('discovery format', () => {
     });
     expect(idleText({ idleHours7d: 168, requests7d: 0 }).detail).toBe('168 of 168 hours without any request to its target group (no request in 7 days).');
     expect([idleColor(0), idleColor(84), idleColor(168)]).toEqual(['hsl(0 70% 42%)', 'hsl(60 70% 42%)', 'hsl(120 70% 42%)']);
+  });
+
+  // A share a scan could not read (CloudWatch or Cloud Monitoring failed) is the one read before: its date says so.
+  it('dates an idle share: when it was read, relative with the exact time, and that the last run did not read it', () => {
+    const now = Date.parse('2026-10-04T12:00:00.000Z');
+    expect(idleReadText('2026-10-04T09:00:00.000Z', now)).toBe(`Read 3 h ago (${exactTime('2026-10-04T09:00:00.000Z')}).`);
+    expect(idleReadText('2026-10-01T12:00:00.000Z', now, { stale: true })).toBe(`Read 3 d ago (${exactTime('2026-10-01T12:00:00.000Z')}): the last discovery run did not read it.`);
+  });
+
+  it('takes a share for one the last run did not read when it was read before that run started, once the run is over', () => {
+    const run = { startedAt: '2026-10-04T11:00:00.000Z', status: 'ok' };
+    expect(idleStale('2026-10-03T11:00:05.000Z', run)).toBe(true);
+    expect(idleStale('2026-10-03T11:00:05.000Z', { ...run, status: 'partial' })).toBe(true);
+    // Read by that run, or by a refresh since.
+    expect(idleStale('2026-10-04T11:00:05.000Z', run)).toBe(false);
+    // A run still scanning has not reached every account yet; no run, or no time (an earlier API): nothing to say.
+    expect(idleStale('2026-10-03T11:00:05.000Z', { ...run, status: 'running' })).toBe(false);
+    expect([idleStale('2026-10-03T11:00:05.000Z', null), idleStale(undefined, run)]).toEqual([false, false]);
   });
 
   it('gives the idle share of the last 7 days', () => {

@@ -3,8 +3,10 @@
 // summed by hour per backend service and URL map. One query per metric type of the kinds present, every page; the metric
 // types and the regional ones' region follow the router's own reads (router gcp/src/monitoring.mjs:16-19). A query that
 // fails (Monitoring turned off, a refusal, a timeout) keeps the stored idle share of the candidates of its metric type
-// (nulls for one never read), as AWS keeps it when CloudWatch fails, and is logged once; it never fails the scan.
+// (nulls for one never read) with the time it was read, as AWS keeps it when CloudWatch fails, is logged once and given to
+// `failed` (the run says it); it never fails the scan.
 import type { GooglePort } from './google.js';
+import { keptShare } from './idle-share.js';
 import type { IdleShare, ScannedRule } from './types.js';
 
 type LbKind = NonNullable<ScannedRule['lb']>['kind'];
@@ -30,10 +32,13 @@ const NONE: IdleShare = { idleHours7d: null, requests7d: null };
 const keyOf = (backend: string, urlMap: string, region: string) => `${backend}\n${urlMap}\n${region}`;
 
 // `candidates`: those not ineligible. A candidate with no load balancer kind reads nothing. `stored`: their idle share in
-// the store, by id.
+// the store, by id. `failed`: told the candidates of a metric type whose query failed, with the error as logged.
 export async function idleOfProject(
   port: { call: Call },
-  { project, candidates, now, log, stored = new Map() }: { project: string; candidates: IdleCandidate[]; now: () => number; log?: { warn(event: string, data?: object): void }; stored?: Map<string, IdleShare> },
+  { project, candidates, now, log, stored = new Map(), failed }: {
+    project: string; candidates: IdleCandidate[]; now: () => number; log?: { warn(event: string, data?: object): void }; stored?: Map<string, IdleShare>;
+    failed?: (members: IdleCandidate[], error: string) => void;
+  },
 ): Promise<Map<string, IdleShare>> {
   const out = new Map<string, IdleShare>(candidates.map((c) => [c.id, NONE]));
   const end = Math.floor(now() / HOUR_MS) * HOUR_MS;
@@ -86,8 +91,10 @@ export async function idleOfProject(
         });
       }
     } catch (err) {
-      for (const c of members) out.set(c.id, stored.get(c.id) ?? NONE);
-      log?.warn('GoogleIdleFailed', { project, metric, error: String((err as Error)?.message ?? err).slice(0, 300) });
+      const error = String((err as Error)?.message ?? err).slice(0, 300);
+      for (const c of members) out.set(c.id, keptShare(stored.get(c.id)));
+      log?.warn('GoogleIdleFailed', { project, metric, error });
+      failed?.(members, error);
     }
   }));
   return out;

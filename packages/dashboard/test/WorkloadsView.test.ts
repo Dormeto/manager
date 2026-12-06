@@ -156,6 +156,21 @@ describe('Workloads view', () => {
     wrapper.unmount();
   });
 
+  it('tells a row\'s bar when its idle hours were read, when the API says so', async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/workloads', component: WorkloadsView }, { path: '/workloads/:router/:id', component: { render: () => null } }] });
+    await router.push('/workloads');
+    rows = [{ ...SHOP, idleReadAt: '2026-10-01T12:00:00.000Z' }, { ...SHOP, workloadId: 'b', name: 'Other' }];
+    const wrapper = mount(WorkloadsView, { global: { plugins: [createVuetify({ components, directives }), pinia, router] } });
+    await flushPromises();
+    const bars = wrapper.findAll('tbody tr').map((tr) => tr.findComponent(StateBar).props('idleRead') as string | null);
+    expect(bars[0]).toMatch(new RegExp(`^Read \\d+ d ago \\(${exactTime('2026-10-01T12:00:00.000Z').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)\\.$`));
+    expect(bars[1]).toBeNull();
+    wrapper.unmount();
+    rows = [SHOP];
+  });
+
   it('shows in its header the bar of all workloads: their time in each state and their savings, and since when (user request)', async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

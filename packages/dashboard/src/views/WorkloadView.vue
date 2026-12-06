@@ -8,6 +8,7 @@ import { standaloneSettingRows } from '../idle-settings';
 import { kindOf, resourceKindOf } from '../kinds';
 import ActivityCard from '../components/ActivityCard.vue';
 import { freshBootLine, hibernationLine, readinessLine } from '../hibernation';
+import { idleReadText } from '../discovery';
 import HibernateDialog from '../components/HibernateDialog.vue';
 import WorkloadSettingsDialog from '../components/WorkloadSettingsDialog.vue';
 import { backendIcon, backendMdi } from '../icons';
@@ -462,7 +463,7 @@ const co2Up = useCountUp(() => energy.value?.co2Kg ?? 0);
           <span v-if="status.source === 'terraform'" data-test="tags-terraform" class="text-body-small text-medium-emphasis">set in Terraform</span>
           <v-btn v-else-if="session.isAdmin && managed && status.tags" data-test="edit-tags" :prepend-icon="mdiPencilOutline" variant="text" size="x-small" @click="tagsOpen = true">Edit tags</v-btn>
         </div>
-        <StateBar v-if="status" block legend class="dm-hero__week" :states="status.states7d" :idle-hours7d="status.idleHours7d" :requests7d="status.requests7d" :resource="resourceKindOf(status)" :savings="barSavings(status.costs)" :width="140" :cloud="cloud" />
+        <StateBar v-if="status" block legend class="dm-hero__week" :states="status.states7d" :idle-hours7d="status.idleHours7d" :requests7d="status.requests7d" :idle-read="status.idleReadAt ? idleReadText(status.idleReadAt, now) : null" :resource="resourceKindOf(status)" :savings="barSavings(status.costs)" :width="140" :cloud="cloud" />
         </div>
       </div>
       <div class="dm-hero__side">

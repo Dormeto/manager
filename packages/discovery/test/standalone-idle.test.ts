@@ -149,6 +149,31 @@ describe('the standalone scan\'s idle share', () => {
     expect(found[instanceArn('i-lone')]).not.toHaveProperty('requests7d');
     expect(reports[0]!.problems).toEqual(['the idle share of 7 standalone candidates could not be read: ThrottlingException: Rate exceeded']);
   });
+
+  it('gives a kept share the time it was read, and none to a share CloudWatch gave or to a candidate without one', async () => {
+    const { ports } = standalonePorts();
+    const http = ports.cloudwatch!;
+    const { port } = cloudwatch({ 'i-lone': week(1) });
+    let fail = true;
+    ports.cloudwatch = {
+      async getMetricData(input) {
+        if (!(input.MetricDataQueries as Query[]).every((q) => q.MetricStat.Period === 300)) return http.getMetricData(input);
+        if (fail) throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
+        return port.getMetricData(input);
+      },
+    };
+    // The run gives each stored share its reading time; one never read (null) has none to keep.
+    const storedIdle = async () => new Map([
+      [instanceArn('i-lone'), { idleHours7d: 100, requests7d: null, idleReadAt: '2026-10-03T12:00:00.000Z' }],
+      [dbArn('shop-db'), { idleHours7d: null, requests7d: null, idleReadAt: '2026-10-03T12:00:00.000Z' }],
+    ]);
+    const kept = byArn(await scanRegion(ports, { account: ACCOUNT, region: REGION }, { now: NOW_SCAN, standalone: true, storedIdle }));
+    expect([kept[instanceArn('i-lone')]!.idleHours7d, kept[instanceArn('i-lone')]!.idleReadAt]).toEqual([100, '2026-10-03T12:00:00.000Z']);
+    expect([kept[dbArn('shop-db')]!.idleHours7d, 'idleReadAt' in kept[dbArn('shop-db')]!]).toEqual([null, false]);
+    fail = false;
+    const read = byArn(await scanRegion(ports, { account: ACCOUNT, region: REGION }, { now: NOW_SCAN, standalone: true, storedIdle }));
+    expect([read[instanceArn('i-lone')]!.idleHours7d, 'idleReadAt' in read[instanceArn('i-lone')]!]).toEqual([168, false]);
+  });
 });
 
 // The router's activity (lambda/src/lib/activity.mjs) and built-in settings (settings-levels.mjs) on the same resources:

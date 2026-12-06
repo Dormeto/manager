@@ -101,6 +101,32 @@ describe('discovery routes', () => {
     expect(body.candidates.map((c: Candidate) => c.id)).toEqual(['r1']);
   });
 
+  // The store dates a share only when a scan kept it (the cloud's metrics failed); the others were read at their region's last
+  // scan, which the account's scan state holds (a run writes only the candidates that changed).
+  it('gives a candidate\'s idle share the time it was read: the one a kept share holds, else its region\'s last scan; none without a share, once gone, or in a region no scan state names', async () => {
+    const { api, store } = setup([
+      candidate('fresh'),
+      candidate('kept', { idleReadAt: '2026-10-01T11:00:00.000Z' }),
+      candidate('never', { idleHours7d: null, requests7d: null }),
+      candidate('unscanned', { region: 'eu-west-3' }),
+      candidate('other', { account: '222222222222' }),
+      candidate('gone', { status: 'gone', goneAt: '2026-10-04T11:00:00.000Z' }),
+      candidate('gone-kept', { status: 'gone', goneAt: '2026-10-04T11:00:00.000Z', idleReadAt: '2026-10-01T11:00:00.000Z' }),
+    ]);
+    const reads: string[] = [];
+    store.getAccountScan = async (account: string) => {
+      reads.push(account);
+      if (account !== '121014831971') throw new Error('Throughput exceeds the current capacity of your table');
+      return { account, scannedAt: '2026-10-04T11:00:02.000Z', regions: { 'eu-west-1': { scannedAt: '2026-10-04T11:00:02.000Z', emptyRuns: 0 } } } as never;
+    };
+    const listed = async (status: string) => Object.fromEntries(json(await api(event('GET', '/api/discovery/candidates', 'dmt-viewer', undefined, { status }))).candidates
+      .map((c: Candidate) => [c.id, 'idleReadAt' in c ? c.idleReadAt : 'none']));
+    // A scan state that can't be read gives no time, never an error; each account's is read once a page.
+    expect(await listed('pending-onboarding')).toEqual({ fresh: '2026-10-04T11:00:02.000Z', kept: '2026-10-01T11:00:00.000Z', never: 'none', unscanned: 'none', other: 'none' });
+    expect(reads.sort()).toEqual(['121014831971', '222222222222']);
+    expect(await listed('gone')).toEqual({ gone: 'none', 'gone-kept': '2026-10-01T11:00:00.000Z' });
+  });
+
   it('names the workload of a managed candidate from its summary, with the router the dashboard links to', async () => {
     const managed = candidate('m1', { status: 'managed', statusReason: 'managed', eligibility: 'managed', workloadId: 'a4dffc5bf369a297' });
     const { api } = setup([managed], { workloads: [{ account: '121014831971', region: 'eu-west-1', router: 'dmt-dev', workloadId: 'a4dffc5bf369a297', name: 'Shop' }] });

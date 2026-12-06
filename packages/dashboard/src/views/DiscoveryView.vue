@@ -25,7 +25,7 @@ import type { Exclusion } from '../types';
 import type { Notice } from '../components/NoticeAlert.vue';
 import NoticeToast from '../components/NoticeToast.vue';
 import { operationLabel, operationWatch } from '../operation-watch';
-import { cursorPages, readCursor, visibleStatuses, firstStatus, idleShare, latestOnly, ruleLines, statusColor, statusLabel, targetText, type CursorRead } from '../discovery';
+import { cursorPages, readCursor, visibleStatuses, firstStatus, idleShare, idleStale, latestOnly, ruleLines, statusColor, statusLabel, targetText, type CursorRead } from '../discovery';
 import { backendLabel, cloudMark, relative, rowCloud, shortId } from '../format';
 import { cloudWords } from '../cloud-words';
 import { googleRouterTooOld, lbText, urlMapConsoleUrl } from '../google';
@@ -793,7 +793,7 @@ const KIND_ICONS: Record<string, string> = { account: mdiOfficeBuildingOutline, 
         <!-- The ~ says a Google Cloud share is estimated (the user, 2026-11-12); the bar's tooltip says why. -->
         <div v-if="item.idleHours7d !== null" class="dm-idle">
           <span class="dm-idle__share" aria-hidden="true">{{ idleMark(item) }}{{ idleShare(item) }}</span>
-          <IdleBar :idle-hours7d="item.idleHours7d" :requests7d="item.requests7d ?? null" :cloud="rowCloud(item)" :resource="resourceOf(item)" />
+          <IdleBar :idle-hours7d="item.idleHours7d" :requests7d="item.requests7d ?? null" :cloud="rowCloud(item)" :resource="resourceOf(item)" :read-at="item.idleReadAt" :now="now" :stale="idleStale(item.idleReadAt, lastRun)" />
         </div>
       </template>
       <template #[`item.statusReason`]="{ item }">

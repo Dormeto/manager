@@ -107,6 +107,7 @@ export interface WorkloadSummary {
   backends?: string[]; // the kinds of its backends, databases last (routers 0.23.3 and later)
   idleHours7d?: number; // hours without any request over the last 7 days, and the requests (from discovery)
   requests7d?: number | null;
+  idleReadAt?: string; // when discovery read them (absent from an earlier API)
   states7d?: StatesWeek; // seconds in each state over the last 7 days, from the history (asked with states=1)
   costs?: Costs; // its savings over the last 30 days (asked with states=1, in a manager with prices)
   energy?: Energy; // with its costs: the energy its naps did not use, as the API estimates it
@@ -247,6 +248,7 @@ export interface WorkloadStatus {
   energy?: Energy;
   idleHours7d?: number;
   requests7d?: number | null;
+  idleReadAt?: string;
   drift?: { at: string; kind: string; detail: string; by: string }[]; // repairs of what onboarding added, newest first
   lastRequestAt: string | null;
   nap: { eligibleAt: string; latestAt: string; inSeconds: number } | null;

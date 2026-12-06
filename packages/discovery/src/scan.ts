@@ -2,6 +2,7 @@
 // eligible, ineligible and why), its host names and tags, and how idle its target group was over the last 7 days.
 // Ported from the router discovery (router lambda/src/lib/candidates.mjs).
 import { errorText } from './error-text.js';
+import { idleUnread, keptShare } from './idle-share.js';
 import type { BackendKind, DiscoveredRule, IdleShare, RuleRef, ScannedRule } from './types.js';
 import { refused, standaloneRules, type StandaloneReport } from './standalone.js';
 import { standaloneIdle } from './standalone-idle.js';
@@ -290,15 +291,16 @@ interface Row {
 
 type ScanOptions = {
   now?: () => number; onClusters?: (clusters: Cluster[]) => void; storedIdle?: () => Promise<Map<string, IdleShare>>; log?: { warn(event: string, data?: object): void };
-  standalone?: boolean; onStandalone?: (report: StandaloneReport) => void;
+  onProblems?: (problems: string[]) => void; standalone?: boolean; onStandalone?: (report: StandaloneReport) => void;
 };
 
 // onClusters: the region's clusters as read (the estimate lists those it cannot read). storedIdle: the idle share stored for
-// each candidate, by id, read only when CloudWatch fails. standalone (the perimeter's standalone scan on): the standalone
+// each candidate, by id, read only when CloudWatch fails. onProblems: told the idle shares of HTTP candidates CloudWatch failed
+// for, one text an error (the run says them on the region). standalone (the perimeter's standalone scan on): the standalone
 // candidates too, after the HTTP ones, and onStandalone told what the scan could not read; off, not one call more.
 export async function scanRegion(ports: ScanPorts, where: { account: string; region: string }, options?: ScanOptions & { standalone?: false }): Promise<ScannedRule[]>;
 export async function scanRegion(ports: ScanPorts, where: { account: string; region: string }, options?: ScanOptions): Promise<DiscoveredRule[]>;
-export async function scanRegion(ports: ScanPorts, where: { account: string; region: string }, { now = Date.now, onClusters, storedIdle, log, standalone = false, onStandalone }: ScanOptions = {}): Promise<DiscoveredRule[]> {
+export async function scanRegion(ports: ScanPorts, where: { account: string; region: string }, { now = Date.now, onClusters, storedIdle, log, onProblems, standalone = false, onStandalone }: ScanOptions = {}): Promise<DiscoveredRule[]> {
   const { elbv2 } = ports;
   const lbs = (await all<LoadBalancer>((i) => elbv2.describeLoadBalancers(i), 'LoadBalancers')).filter((lb) => lb.Type === 'application');
   const rows: Row[] = [];
@@ -367,15 +369,23 @@ export async function scanRegion(ports: ScanPorts, where: { account: string; reg
 
   const measured = candidates.filter((c) => c.eligibility !== 'ineligible' && c.targetGroupArn);
   const pairs = [...new Map(measured.map((c) => [c.targetGroupArn!, { lb: c.loadBalancerArn ?? '', tg: c.targetGroupArn! }])).values()];
-  // The target groups CloudWatch failed for keep their candidates' stored idle share (none for one never read), said once a
-  // batch: the region is scanned all the same, as Google Cloud's Monitoring failing (gcp-idle.ts).
+  // The target groups CloudWatch failed for keep their candidates' stored idle share (none for one never read), with the time
+  // it was read, logged once a batch and said in the run once an error: the region is scanned all the same, as Google
+  // Cloud's Monitoring failing (gcp-idle.ts).
   const unread = new Set<string>();
+  const errors = new Map<string, Set<string>>(); // the error, cut -> the target groups it left unread
   const idle = pairs.length && ports.cloudwatch ? await idleHours(ports.cloudwatch, pairs, now, (targetGroups, err) => {
-    for (const tg of targetGroups) unread.add(tg);
-    log?.warn('CloudWatchIdleFailed', { ...where, targetGroups: targetGroups.length, error: errorText(err).slice(0, 300) });
+    const error = errorText(err).slice(0, 300);
+    const left = errors.get(error) ?? errors.set(error, new Set()).get(error)!;
+    for (const tg of targetGroups) {
+      unread.add(tg);
+      left.add(tg);
+    }
+    log?.warn('CloudWatchIdleFailed', { ...where, targetGroups: targetGroups.length, error });
   }) : new Map();
   const kept = unread.size ? (await storedIdle?.()) ?? new Map<string, IdleShare>() : new Map<string, IdleShare>();
-  for (const c of measured) Object.assign(c, unread.has(c.targetGroupArn!) ? kept.get(c.id) ?? {} : idle.get(c.targetGroupArn!) ?? {});
+  for (const c of measured) Object.assign(c, unread.has(c.targetGroupArn!) ? keptShare(kept.get(c.id)) : idle.get(c.targetGroupArn!) ?? {});
+  if (errors.size) onProblems?.([...errors].map(([error, left]) => idleUnread(measured.filter((c) => left.has(c.targetGroupArn!)).length, error)));
   if (!standalone) return candidates;
   // A resource behind a target group a rule forwards to is its HTTP candidate's.
   const routed = new Set(rows.flatMap((r) => r.forward.all));
@@ -386,7 +396,10 @@ export async function scanRegion(ports: ScanPorts, where: { account: string; reg
   if (read.length && ports.cloudwatch) {
     const { shares, failed } = await standaloneIdle(ports.cloudwatch, read, { now });
     const kept = failed.length ? (await storedIdle?.()) ?? new Map<string, IdleShare>() : new Map<string, IdleShare>();
-    for (const c of read) c.idleHours7d = shares.has(c.id) ? shares.get(c.id)! : kept.get(c.id)?.idleHours7d ?? null;
+    for (const c of read) {
+      const { idleHours7d, idleReadAt } = shares.has(c.id) ? { idleHours7d: shares.get(c.id)!, idleReadAt: undefined } : keptShare(kept.get(c.id));
+      Object.assign(c, { idleHours7d }, idleReadAt ? { idleReadAt } : {});
+    }
     for (const f of failed) {
       found.problems.push(`the idle share of ${f.ids.length} standalone candidate${f.ids.length === 1 ? '' : 's'} could not be read: ${f.error}`);
       log?.warn('CloudWatchIdleFailed', { ...where, standalone: f.ids.length, error: f.error.slice(0, 300) });

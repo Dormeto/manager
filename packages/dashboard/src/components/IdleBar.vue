@@ -1,16 +1,18 @@
 <script setup lang="ts">
 // The idle share of the last 7 days as a bar colored from red (busy) to green (idle); the figures and their source in a
-// tooltip. resource: a standalone candidate's kind (its share is by its idle signals, not by requests).
+// tooltip. resource: a standalone candidate's kind (its share is by its idle signals, not by requests). readAt: when the share
+// was read (the API's idleReadAt), said in the tooltip; stale: the last run did not read it (discovery.ts idleStale).
 import { computed } from 'vue';
 import type { ResourceKind } from '@dormeto/discovery/types';
 import type { Cloud } from '@dormeto/fleet/clouds';
 import { cloudWords } from '../cloud-words';
-import { idleColor, idleText } from '../discovery';
+import { idleColor, idleReadText, idleText } from '../discovery';
 
-const props = defineProps<{ idleHours7d: number; requests7d: number | null; cloud?: Cloud; resource?: ResourceKind }>();
+const props = defineProps<{ idleHours7d: number; requests7d: number | null; cloud?: Cloud; resource?: ResourceKind; readAt?: string; now?: number; stale?: boolean }>();
 const text = computed(() => idleText(props, props.cloud));
 const share = computed(() => Math.min(100, Math.max(0, (100 * props.idleHours7d) / 168)));
 const source = computed(() => text.value.source ?? cloudWords(props.cloud).idleSource);
+const read = computed(() => (props.readAt ? idleReadText(props.readAt, props.now, { stale: props.stale }) : null));
 </script>
 
 <template>
@@ -22,6 +24,7 @@ const source = computed(() => text.value.source ?? cloudWords(props.cloud).idleS
     </template>
     <div class="font-weight-bold">{{ text.title }}</div>
     <div>{{ text.detail }}</div>
+    <div v-if="read" data-test="idle-read">{{ read }}</div>
     <div class="mt-1 note">{{ source }}</div>
   </v-tooltip>
 </template>

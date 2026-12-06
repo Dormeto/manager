@@ -2,8 +2,8 @@
 // this layer adds identity, roles, aggregation over routers and the audit of mutating calls.
 import { createHash } from 'node:crypto';
 import {
-  CANDIDATE_STATUSES, EXCLUSION_KINDS, GOOGLE_RESOURCE_PATH, InvalidCursor, notListed, activeExclusions, standaloneBackingProblems, standaloneOnboardRefusal, defaultConfig, isStandalone, lint, rescope, restatus, validateConfig, withExclusions,
-  type AnyCandidate, type Candidate, type DiscoveryConfig, type DiscoveryStore, type Exclusion, type ExclusionKind, type RunRecord, type Status,
+  CANDIDATE_STATUSES, EXCLUSION_KINDS, GOOGLE_RESOURCE_PATH, InvalidCursor, notListed, activeExclusions, standaloneBackingProblems, standaloneOnboardRefusal, defaultConfig, idleReadAtOf, isStandalone, lint, rescope, restatus, validateConfig, withExclusions,
+  type AccountScan, type AnyCandidate, type Candidate, type DiscoveryConfig, type DiscoveryStore, type Exclusion, type ExclusionKind, type RunRecord, type Status,
 } from '@dormeto/discovery';
 import type { InstalledRouter, Operation, WorkflowType } from '@dormeto/operations';
 import { GoogleError, type GoogleConnection, type ServiceAccount } from '@dormeto/google';
@@ -1968,6 +1968,7 @@ export function createApi({
       });
       // A page's idle hours and requests over 7 days, from each workload's discovery candidate (its target group's, or its
       // backend service's on Google Cloud), and its time in each state over 7 days, from its history: when the Workloads view asks.
+      const readAt = discovery ? idleDates(discovery.store) : null;
       const page = q.limit && (q.idle === '1' || q.states === '1') ? await Promise.all(listed.map(async (w) => {
         const router = routers.find((r) => r.name === w.router);
         const candidateId = q.idle === '1' ? candidateIdOf(w, String(w.account ?? (router ? accountOfRouter(router) : '')), String(w.region ?? router?.region ?? '')) : null;
@@ -1975,7 +1976,7 @@ export function createApi({
           discovery && candidateId ? discovery.store.getCandidate(candidateId).catch(() => null) : null,
           q.states === '1' && router ? statesOf(String(w.account ?? accountOfRouter(router)), String(w.region ?? router.region), String(w.workloadId), w) : undefined,
         ]);
-        return { ...w, ...(c && typeof c.idleHours7d === 'number' ? { idleHours7d: c.idleHours7d, requests7d: c.requests7d } : {}), ...states };
+        return { ...w, ...(readAt ? await idleOf(c, readAt) : {}), ...states };
       })) : listed;
       const cursor = start + limit < matching.length ? Buffer.from(String(start + limit)).toString('base64url') : null;
       // The routers' rows and errors are the built-in roles'.
@@ -2171,7 +2172,7 @@ export function createApi({
           ...(status as object), ...('tags' in access ? { tags: access.tags } : {}), can: access.can, ...(accountOfRouter(router) ? { account: accountOfRouter(router) } : {}), ...cloudField(accountOfRouter(router)), region: router.region,
           // A standalone workload has no URL (absent, not null).
           ...((status as { kind?: unknown } | null)?.kind === 'standalone' || summary?.kind === 'standalone' ? {} : { url: (summary?.url as string | null | undefined) ?? null }), ...states,
-          ...(c && typeof c.idleHours7d === 'number' ? { idleHours7d: c.idleHours7d, requests7d: c.requests7d } : {}),
+          ...(discovery ? await idleOf(c, idleDates(discovery.store)) : {}),
         });
       }
       if (method === 'POST' && action === 'nap' && !parts[4]) {
@@ -2557,6 +2558,22 @@ export function createApi({
     if (cloudOf(account) !== 'gcp') return typeof w.targetGroupArn === 'string' ? w.targetGroupArn : null;
     return typeof w.backendService === 'string' ? googleServicePath(account, 'backendServices', w.backendService, w.lb as WorkloadSummary['lb'], region) : null;
   }
+  // When candidates' idle shares were read (discovery idle-share.ts): the time a share holds when a scan kept it, else its
+  // region's last scan, from its account's scan state, read once an account and only then (one by one: the API's role has no
+  // BatchGetItem). A state that can't be read gives no time, never an error.
+  function idleDates(store: DiscoveryStore) {
+    const scans = new Map<string, Promise<AccountScan | null>>();
+    const scanOf = (account: string) => scans.get(account) ?? scans.set(account, (async () => store.getAccountScan(account))().catch(() => null)).get(account)!;
+    return async (c: Pick<AnyCandidate, 'account' | 'region' | 'idleHours7d' | 'idleReadAt' | 'goneAt'>): Promise<{ idleReadAt?: string }> => {
+      const dated = typeof c.idleHours7d === 'number' && !c.idleReadAt && !c.goneAt;
+      const idleReadAt = idleReadAtOf(c, dated ? await scanOf(c.account) : null);
+      return idleReadAt ? { idleReadAt } : {};
+    };
+  }
+  // A workload's idle share from its candidate (its bar's), with the time it was read.
+  const idleOf = async (c: AnyCandidate | null, readAt: ReturnType<typeof idleDates>) =>
+    (c && typeof c.idleHours7d === 'number' ? { idleHours7d: c.idleHours7d, requests7d: c.requests7d, ...(await readAt(c)) } : {});
+
   async function withWorkload(c: AnyCandidate, rows: FleetRows = rowsOf()) {
     if (!c.workloadId) return c;
     if (cloudOf(c.account) === 'gcp' && !isStandalone(c)) {
@@ -2699,7 +2716,8 @@ export function createApi({
         return op ? { operation: { id: op.id, type: op.type } } : {};
       };
       const rows = rowsOf();
-      return reply(200, { candidates: await Promise.all(shown.map(async (c) => ({ ...(await withWorkload(c, rows)), ...cloudField(c.account), ...operationOf(c) }))), cursor: page.cursor });
+      const readAt = idleDates(d.store);
+      return reply(200, { candidates: await Promise.all(shown.map(async (c) => ({ ...(await withWorkload(c, rows)), ...(await readAt(c)), ...cloudField(c.account), ...operationOf(c) }))), cursor: page.cursor });
     }
     if (method === 'POST' && sub === 'run') {
       need(identity, 'operator');

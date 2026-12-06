@@ -16,6 +16,7 @@ import { useSession } from '../src/stores/session';
 import { api } from '../src/api';
 import StateBar from '../src/components/StateBar.vue';
 import { barSavings } from '../src/costs';
+import { exactTime } from '../src/format';
 
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 // Awake for 35 minutes; the run last written 5 minutes ago (a nap request at the last idle check: no state change).
@@ -54,6 +55,18 @@ async function mountView(role: 'admin' | 'operator' | 'viewer' | 'member' = 'vie
 const ACTIONS = ['Pause', 'Resume', 'Exclude', 'Offboard', 'Nap', 'Wake'];
 
 describe('Workload view', () => {
+  it('tells its header\'s bar when its idle hours were read, when the API says so', async () => {
+    current = { ...status, idleHours7d: 150, requests7d: 12, idleReadAt: '2026-10-01T12:00:00.000Z' };
+    const dated = await mountView();
+    expect(dated.find('[data-test="header"]').findComponent(StateBar).props('idleRead')).toContain(`(${exactTime('2026-10-01T12:00:00.000Z')}).`);
+    dated.unmount();
+    current = { ...status, idleHours7d: 150, requests7d: 12 };
+    const plain = await mountView();
+    expect(plain.find('[data-test="header"]').findComponent(StateBar).props('idleRead')).toBeNull();
+    plain.unmount();
+    current = status;
+  });
+
   it('gives each backend and target its id, ARN and service in a tooltip (user request)', async () => {
     current = {
       ...status, account: '111122223333', region: 'eu-west-3',

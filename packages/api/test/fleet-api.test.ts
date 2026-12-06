@@ -21,12 +21,14 @@ const workloadSummary = (region: string, router: string, id: string, state: stri
 
 function setup({ routers = ROUTERS, summaries = [routerSummary('eu-west-1', 'dmt-dev'), routerSummary('eu-west-3', 'dmtr-dev', { counts: { ASLEEP: 1 } })], workloads = [
   workloadSummary('eu-west-1', 'dmt-dev', 'a', 'AWAKE'), workloadSummary('eu-west-1', 'dmt-dev', 'b', 'ASLEEP'), workloadSummary('eu-west-3', 'dmtr-dev', 'p', 'ASLEEP', { name: 'Paris' }),
-], invoke = async (_r: Router, payload: Record<string, unknown>) => (payload.action === 'list' ? { router: { version: '0.20.1' }, workloads: [{ workloadId: 'x', state: 'AWAKE' }] } : { router: { version: '0.20.1' }, pauses: [], workloads: { total: 1, byState: { AWAKE: 1 }, paused: 0, lastActivityAt: null }, health: { status: 'ok', problems: [], checkSchedule: null, lastScheduledCheckAt: null } }), visible, callTimeoutMs, callDeadlineMs, operations, candidates }: {
+], invoke = async (_r: Router, payload: Record<string, unknown>) => (payload.action === 'list' ? { router: { version: '0.20.1' }, workloads: [{ workloadId: 'x', state: 'AWAKE' }] } : { router: { version: '0.20.1' }, pauses: [], workloads: { total: 1, byState: { AWAKE: 1 }, paused: 0, lastActivityAt: null }, health: { status: 'ok', problems: [], checkSchedule: null, lastScheduledCheckAt: null } }), visible, callTimeoutMs, callDeadlineMs, operations, candidates, scans }: {
   routers?: Router[]; summaries?: ReturnType<typeof routerSummary>[]; workloads?: ReturnType<typeof workloadSummary>[];
   invoke?: (router: Router, payload: Record<string, unknown>) => Promise<unknown>; visible?: (identity: unknown, item: { account?: string; region: string }) => boolean; callTimeoutMs?: number;
-  callDeadlineMs?: number; operations?: OperationsApi; candidates?: Record<string, { idleHours7d: number | null; requests7d: number | null }>;
+  callDeadlineMs?: number; operations?: OperationsApi; candidates?: Record<string, { idleHours7d: number | null; requests7d: number | null; account?: string; region?: string; idleReadAt?: string }>;
+  scans?: Record<string, { regions: Record<string, { scannedAt: string }> }>;
 } = {}) {
   const asked: string[] = [];
+  const scanReads: string[] = [];
   const calls: [string, string][] = [];
   let listed = 0;
   const api = createApi({
@@ -42,9 +44,13 @@ function setup({ routers = ROUTERS, summaries = [routerSummary('eu-west-1', 'dmt
       getWorkload: async (account: string, region: string, id: string) => (workloads.find((w) => w.account === account && w.region === region && w.workloadId === id) ?? null) as never,
     },
     ...(visible ? { visible } : {}), ...(callTimeoutMs ? { callTimeoutMs } : {}), ...(callDeadlineMs ? { callDeadlineMs } : {}), ...(operations ? { operations } : {}),
-    ...(candidates ? { discovery: { store: { getCandidate: async (id: string) => { asked.push(id); return (candidates[id] ?? null) as never; } }, run: async () => {} } as never } : {}),
+    ...(candidates ? { discovery: { store: {
+      getCandidate: async (id: string) => { asked.push(id); return (candidates[id] ?? null) as never; },
+      // The accounts' scan states, when a case has some (the time an idle share was read).
+      ...(scans ? { getAccountScan: async (account: string) => { scanReads.push(account); return (scans[account] ?? null) as never; } } : {}),
+    }, run: async () => {} } as never } : {}),
   });
-  return { api, calls, listed: () => listed, asked };
+  return { api, calls, listed: () => listed, asked, scanReads };
 }
 const event = (path: string, query: Record<string, string> = {}): ApiEvent => ({
   rawPath: path, queryStringParameters: query, requestContext: { http: { method: 'GET' }, authorizer: { jwt: { claims: { email: 'ops@example.com', sub: 'u1', 'cognito:groups': '[dmt-viewer]' } } } },
@@ -99,6 +105,20 @@ describe('workloads and routers from the summaries', () => {
     const page = json(await s.api(event('/api/workloads', { limit: '2', idle: '1' }))).workloads;
     expect(page.map((w: Record<string, unknown>) => [w.workloadId, w.idleHours7d ?? 'none', w.requests7d ?? 'none'])).toEqual([['a', 150, 12], ['b', 'none', 'none']]);
     expect(s.asked).toEqual(['arn:tg/a', 'arn:tg/b']);
+  });
+
+  it('gives a workload\'s idle share the time it was read, on a page and in its header: its candidate\'s when a scan kept it, else its region\'s last scan', async () => {
+    const where = { account: ACCOUNT, region: 'eu-west-1' };
+    const s = setup({
+      candidates: { 'arn:tg/a': { idleHours7d: 150, requests7d: 12, ...where }, 'arn:tg/b': { idleHours7d: 90, requests7d: 4, ...where, idleReadAt: '2026-10-01T11:00:00.000Z' } },
+      scans: { [ACCOUNT]: { regions: { 'eu-west-1': { scannedAt: '2026-10-05T11:00:02.000Z' } } } },
+    });
+    const page = json(await s.api(event('/api/workloads', { limit: '2', idle: '1' }))).workloads;
+    expect(page.map((w: Record<string, unknown>) => [w.workloadId, w.idleHours7d, w.idleReadAt])).toEqual([['a', 150, '2026-10-05T11:00:02.000Z'], ['b', 90, '2026-10-01T11:00:00.000Z']]);
+    // The account's scan state is read once a page, and only for a share that holds no time.
+    expect(s.scanReads).toEqual([ACCOUNT]);
+    const header = json(await s.api(event('/api/workloads/dmt-dev/a')));
+    expect([header.idleHours7d, header.idleReadAt]).toEqual([150, '2026-10-05T11:00:02.000Z']);
   });
 
   // The review's M8: a Google Cloud workload's candidate is its backend service, by its path (the candidate's id), which its

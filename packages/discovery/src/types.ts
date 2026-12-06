@@ -94,8 +94,10 @@ export interface RuleRef {
   managed: boolean; // tagged dormeto:workload
 }
 
-// A candidate's idle share over the last 7 days: its idle hours and its requests, null when never read.
-export interface IdleShare { idleHours7d: number | null; requests7d: number | null }
+// A candidate's idle share over the last 7 days: its idle hours and its requests, null when never read. idleReadAt: when a share
+// the scan kept was read (the cloud's metrics failed, the stored share stays); absent on a share the scan read itself, which
+// its region's scan dates (idle-share.ts idleReadAtOf).
+export interface IdleShare { idleHours7d: number | null; requests7d: number | null; idleReadAt?: string }
 
 // An HTTP candidate: an application target group with every rule forwarding to it (id = target group ARN), or a rule that
 // forwards to no single application target group (id = rule ARN). It has no `kind` (absent means HTTP).
@@ -121,6 +123,7 @@ export interface ScannedRule {
   workloadId?: string;
   idleHours7d: number | null;
   requests7d: number | null;
+  idleReadAt?: string; // a share the last scan kept (the cloud's metrics failed): when it was read (IdleShare)
   // Google Cloud: the id is the backend service's path; targetGroup holds its name, loadBalancer the URL map's, region the
   // URL map's or `global`, and the AWS-only fields (targetGroupArn, loadBalancerArn, listener, priority) are absent.
   backendService?: string;
@@ -148,6 +151,7 @@ export interface StandaloneRule {
   reason?: string;
   workloadId?: string;
   idleHours7d: number | null; // by the default signals of its type (null: never read)
+  idleReadAt?: string; // a share the last scan kept (the cloud's metrics failed): when it was read (IdleShare)
   // An HTTP candidate's fields, absent.
   loadBalancer?: never; loadBalancerArn?: never; listener?: never; priority?: never; conditions?: never; hosts?: never;
   targetGroup?: never; targetGroupArn?: never; rules?: never; requests7d?: never; backendService?: never; urlMap?: never; lb?: never;
@@ -190,8 +194,8 @@ export interface PairResult {
   error?: string;
   rules: DiscoveredRule[];
   ms: number;
-  // The standalone scan's (vision standalone workloads design §6): what it could not read, said in the run, and the kinds
-  // whose stored candidates stay as they were.
+  // What the scan could not read, said in the run: the idle shares its cloud's metrics failed for (idle-share.ts), and the
+  // standalone scan's (vision standalone workloads design §6), with the kinds whose stored candidates stay as they were.
   problems?: string[];
   unread?: ResourceKind[];
 }
@@ -327,7 +331,9 @@ export interface RunTarget {
   reason?: string;
   ms?: number;
   rules?: number;
-  problems?: string[]; // a pair scanned without all it should read (the standalone scan without the role's RDS actions)
+  // A pair scanned without all it should read: an idle share its cloud's metrics failed for (its candidates keep theirs), the
+  // standalone scan without the role's RDS actions.
+  problems?: string[];
 }
 
 export interface RunRecord {

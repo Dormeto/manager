@@ -5,6 +5,7 @@
 // naps stop, what they saved in the last 30 days and a month's saving at that rate (user request). With a title and a
 // note, the bar of all workloads. block: as wide as its parent; legend: each state's share under the bar. facts: a Workloads
 // row's since when, wake mode and wakes (M37, state.ts' runFacts), a labelled line each after the states, in its name too.
+// idleRead: when the hours without requests were read (discovery.ts idleReadText), said after them.
 import { computed } from 'vue';
 import { idleLine } from '../discovery';
 import type { ResourceKind } from '@dormeto/discovery/types';
@@ -19,6 +20,7 @@ const props = withDefaults(defineProps<{
   states?: { from: string; to: string; totals: Record<string, number> } | null;
   idleHours7d?: number | null;
   requests7d?: number | null;
+  idleRead?: string | null;
   resource?: ResourceKind; // a standalone workload's resource kind
   savings?: BarSavings | null;
   title?: string;
@@ -29,7 +31,7 @@ const props = withDefaults(defineProps<{
   height?: number;
   cloud?: Cloud; // the workload's: whose list prices
   facts?: { label: string; value: string }[];
-}>(), { states: null, idleHours7d: null, requests7d: null, savings: null, title: 'Last 7 days', note: null, width: 100, block: false, legend: false, height: 8, cloud: 'aws', facts: () => [] });
+}>(), { states: null, idleHours7d: null, requests7d: null, idleRead: null, savings: null, title: 'Last 7 days', note: null, width: 100, block: false, legend: false, height: 8, cloud: 'aws', facts: () => [] });
 
 // The narrowest a state is drawn, in percent of the bar: a few minutes of waking in a week stay visible.
 const MIN_WIDTH = 1;
@@ -115,7 +117,7 @@ const idle = computed(() => (typeof props.idleHours7d === 'number' ? idleLine({ 
       <div v-if="saved" :class="{ 'mt-1': !base }">{{ saved }}</div>
       <div v-if="monthly">{{ monthly }}</div>
       <div v-if="saved || monthly" class="note">{{ estimates }}</div>
-      <div v-if="idle" class="mt-1 note">{{ idle }}</div>
+      <div v-if="idle" class="mt-1 note">{{ idleRead ? `${idle} ${idleRead}` : idle }}</div>
       <div v-if="note" class="mt-1 note">{{ note }}</div>
     </v-tooltip>
     <div v-if="legend && rows.length" class="legend" aria-hidden="true">

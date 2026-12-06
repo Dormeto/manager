@@ -58,6 +58,19 @@ describe('a run with the standalone scan', () => {
     expect((await s.store.getAccountScan(A.id))!.result!.pairs).toEqual([{ region: 'eu-west-1', ok: true, rules: 0, ms: 0, problems: [PROBLEM] }]);
   });
 
+  it('says the HTTP candidates\' unread idle share before what the standalone scan could not read, on the same region', async () => {
+    const s = setup({ cfg: perimeter('on') });
+    await s.ready;
+    const IDLE = 'the idle share of 2 HTTP candidates could not be read: ThrottlingException: Rate exceeded';
+    s.deps.scan = async (_c, _where, options) => {
+      options?.onStandalone?.({ problems: [PROBLEM], unread: [] });
+      options?.onProblems?.([IDLE]);
+      return [];
+    };
+    const run = await runDiscovery(s.deps, { source: 'manual' });
+    expect([run.status, run.targets]).toEqual(['ok', [{ account: A.id, region: 'eu-west-1', status: 'ok', ms: 0, rules: 0, problems: [IDLE, PROBLEM] }]]);
+  });
+
   it('decides the standalone candidates out of scope once it is turned off, without scanning for them', async () => {
     const s = setup({ cfg: perimeter('on') });
     await s.ready;

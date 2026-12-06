@@ -50,6 +50,16 @@ describe('StateBar', () => {
     wrapper.unmount();
   });
 
+  it('says when the hours without requests were read, after them, when it is told', async () => {
+    const wrapper = render({ states: STATES, idleHours7d: 150, requests7d: 12, idleRead: 'Read 3 d ago (Oct 1, 2026, 12:00:00 PM UTC).' });
+    expect(await hover(wrapper)).toContain('Requests: 150 of 168 hours without any request to its target group (12 requests in 7 days). Read 3 d ago (Oct 1, 2026, 12:00:00 PM UTC).');
+    wrapper.unmount();
+    // No idle hours, no date.
+    const none = render({ states: STATES, idleRead: 'Read 3 d ago (Oct 1, 2026, 12:00:00 PM UTC).' });
+    expect(await hover(none)).not.toContain('Read 3 d ago');
+    none.unmount();
+  });
+
   it('says what the requests went to in the workload\'s cloud: an AWS one\'s target group, a Google Cloud one\'s backend service', async () => {
     const said = [];
     for (const cloud of ['aws', 'gcp']) {

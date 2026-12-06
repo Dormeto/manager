@@ -143,6 +143,39 @@ describe('scanRegion', () => {
     await expect(scanRegion(ports, WHERE, { now: NOW, storedIdle: async () => { throw storeError; } })).rejects.toBe(storeError);
   });
 
+  // Said on the run (the backlog's row after B9): the log line alone left a refusal that lasts unseen.
+  it('tells the run the idle share CloudWatch failed for, and a kept share keeps the time it was read', async () => {
+    const { ports } = scanPorts();
+    ports.cloudwatch = { async getMetricData() { throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }); } };
+    const told: string[][] = [];
+    const storedIdle = async () => new Map([[TGS.shop!.TargetGroupArn!, { idleHours7d: 120, requests7d: 40, idleReadAt: '2026-10-03T12:00:00.000Z' }]]);
+    const found = byKey(await scanRegion(ports, WHERE, { now: NOW, storedIdle, onProblems: (problems) => told.push(problems) }));
+    expect(told).toEqual([['the idle share of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded']]);
+    expect([found.shop!.idleHours7d, found.shop!.idleReadAt]).toEqual([120, '2026-10-03T12:00:00.000Z']);
+    // Never read before: no share, and no time.
+    expect('idleReadAt' in found['demo-app']!).toBe(false);
+  });
+
+  it('says one problem an error whatever the batches, its text cut at 300 characters, and none when CloudWatch answers', async () => {
+    const { ports } = manyGroups(1001);
+    let asked = 0;
+    ports.cloudwatch = {
+      async getMetricData({ MetricDataQueries }) {
+        asked += 1;
+        if (asked <= 2) throw Object.assign(new Error(`not authorized to perform: cloudwatch:GetMetricData ${'x'.repeat(400)}`), { name: 'AccessDenied' });
+        return { MetricDataResults: MetricDataQueries.map((q) => ({ Id: q.Id, Values: [5, 0, 3] })) };
+      },
+    };
+    const told: string[][] = [];
+    const found = byKey(await scanRegion(ports, WHERE, { now: NOW, onProblems: (problems) => told.push(problems) }));
+    expect(told).toEqual([[`the idle share of 1000 HTTP candidates could not be read: ${`AccessDenied: not authorized to perform: cloudwatch:GetMetricData ${'x'.repeat(400)}`.slice(0, 300)}`]]);
+    // A share CloudWatch gave carries no time: it was read at this scan, which the account's scan state dates.
+    expect([found.g1000!.idleHours7d, 'idleReadAt' in found.g1000!]).toEqual([166, false]);
+    told.length = 0;
+    await scanRegion(scanPorts().ports, WHERE, { now: NOW, onProblems: (problems) => told.push(problems) });
+    expect(told).toEqual([]);
+  });
+
   it('gives a managed group the backend of its application target group, for backend type filters', async () => {
     const found = byKey(await scanRegion(scanPorts().ports, WHERE, { now: NOW }));
     expect(found['demo-app']!.backend).toEqual({ kind: 'instance', id: 'i-demo', arn: 'arn:aws:ec2:eu-west-1:111122223333:instance/i-demo' });

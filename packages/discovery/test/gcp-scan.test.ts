@@ -7,7 +7,7 @@ import type { WorkloadSummary } from '@dormeto/fleet';
 import type { InstalledRouter } from '@dormeto/fleet/registry';
 import { scanProject } from '../src/gcp-scan.js';
 import type { GooglePort } from '../src/google.js';
-import { planRun, scanAccount } from '../src/run.js';
+import { finalizeRun, planRun, scanAccount } from '../src/run.js';
 import type { ScannedRule } from '../src/types.js';
 import { config, filter } from './fixtures.js';
 import { devProject, PROJECT, workloadRow, type ComputeWorld } from './gcp-fakes.js';
@@ -426,6 +426,47 @@ describe('a Google Cloud project\'s account step', () => {
     await scanAccount(s.deps, { runId: second.runId, account: PROJECT });
     expect(await share()).toMatchObject({ idleHours7d: 166, requests7d: 15 });
   });
+
+  // The backlog's row after B9, as an AWS region's (run.test.ts).
+  it('says a Monitoring that fails on the project\'s region in the run, still ok, and dates the kept share by the region\'s last scan, written once', async () => {
+    const s = setup({ cfg: config({ regions: ['*'], filters: [filter('dev', [{ accountIds: [PROJECT] }])] }) });
+    await s.ready;
+    const w = devProject();
+    w.series.push({ type: 'loadbalancing.googleapis.com/https/request_count', backend: 'dmt-demo-mig-app', urlMap: 'dmt-dev', hours: { 1: '12', 2: '3' } });
+    s.deps.google = port(w, ONBOARDED);
+    const share = async () => (await s.store.accountCandidates(PROJECT)).find((c) => c.targetGroup === 'dmt-demo-mig-app')!;
+    const first = await planRun(s.deps, { source: 'manual' });
+    await scanAccount(s.deps, { runId: first.runId, account: PROJECT });
+    expect('idleReadAt' in (await share())).toBe(false);
+    w.monitoringError = new GoogleError({ status: 403, reason: 'IAM_PERMISSION_DENIED', host: 'monitoring.googleapis.com', message: 'Permission monitoring.timeSeries.list denied' });
+    s.advance(HOUR);
+    const second = await planRun(s.deps, { source: 'manual' });
+    expect(await scanAccount(s.deps, { runId: second.runId, account: PROJECT })).toEqual({ account: PROJECT, ok: true, written: 2 });
+    const PROBLEM = 'the idle share of 2 HTTP candidates could not be read: Permission monitoring.timeSeries.list denied';
+    expect((await s.store.getAccountScan(PROJECT))!.result!.pairs).toEqual([
+      { region: 'europe-west1', ok: true, rules: 0, ms: 0 },
+      { region: 'global', ok: true, rules: 2, ms: 0, problems: [PROBLEM] },
+    ]);
+    // Read by the first run's scan of `global`.
+    expect(await share()).toMatchObject({ idleHours7d: 166, requests7d: 15, idleReadAt: first.runId });
+    const run = await finalizeRun(s.deps, second);
+    expect([run.status, run.targets]).toEqual(['ok', [{ account: PROJECT, region: 'global', status: 'ok', ms: 0, rules: 2, problems: [PROBLEM] }]]);
+
+    // Still failing: the share keeps its time, and nothing is written again.
+    s.advance(HOUR);
+    const third = await planRun(s.deps, { source: 'manual' });
+    expect(await scanAccount(s.deps, { runId: third.runId, account: PROJECT })).toEqual({ account: PROJECT, ok: true, written: 0 });
+    expect((await share()).idleReadAt).toBe(first.runId);
+    await finalizeRun(s.deps, third);
+
+    // Monitoring answers again: the share is this scan's, its own time gone.
+    w.monitoringError = undefined;
+    s.advance(HOUR);
+    const fourth = await planRun(s.deps, { source: 'manual' });
+    await scanAccount(s.deps, { runId: fourth.runId, account: PROJECT });
+    expect([(await share()).idleHours7d, 'idleReadAt' in (await share())]).toEqual([166, false]);
+    expect((await s.store.getAccountScan(PROJECT))!.result!.pairs.map((p) => p.problems)).toEqual([undefined, undefined]);
+  });
 });
 
 // §7.3: the idle share over the 168 hours ending at the floored hour, from Cloud Monitoring's request counts.
@@ -532,5 +573,39 @@ describe('a Google Cloud candidate\'s idle share', () => {
     const { rules } = await scanProject(flaky, { project: w.project, managed: ONBOARDED, now: NOW, log: { warn() {} } });
     expect(share(named(rules, 'dmt-demo-mig-app'))).toEqual([167, 1]);
     expect(share(named(rules, 'dmt-demo-regional-app'))).toEqual([null, null]);
+  });
+
+  // Said on the run (the backlog's row after B9), in AWS's words (scan.test.ts): each region whose candidates were not read.
+  it('a Monitoring that fails is said on each region whose candidates it left unread, once an error, and a kept share keeps the time it was read', async () => {
+    const w = devProject();
+    w.vm('dmt-demo-regional', 'europe-west2-b');
+    w.backendService('dmt-demo-regional-app', [w.group('dmt-demo-regional', 'europe-west2-b', ['dmt-demo-regional'])], { region: 'europe-west2' });
+    w.urlMap('dmt-dev-regional', { defaultService: w.service('dmt-demo-regional-app', 'europe-west2') }, { region: 'europe-west2' });
+    w.front('dmt-dev-regional', { region: 'europe-west2', proxy: 'http' });
+    const message = `Cloud Monitoring API has not been used in project dormeto-dev before or it is disabled. ${'x'.repeat(300)}`;
+    w.monitoringError = new GoogleError({ status: 403, reason: 'SERVICE_DISABLED', host: 'monitoring.googleapis.com', message });
+    const stored = [
+      { id: `projects/${PROJECT}/global/backendServices/dmt-demo-mig-app`, region: 'global', idleHours7d: 150, requests7d: 12, idleReadAt: '2026-11-08T12:00:00.000Z' },
+      { id: `projects/${PROJECT}/global/backendServices/dmt-demo-app`, region: 'global', idleHours7d: null, requests7d: null, idleReadAt: '2026-11-08T12:00:00.000Z' },
+    ];
+    const { rules, regions } = await scanProject(w, { project: w.project, managed: ONBOARDED, stored, now: NOW, log: { warn() {} } });
+    // Both metric types failed with the one error: the global candidates are said together, the regional one on its region.
+    expect(regions).toEqual([
+      { region: 'europe-west1', ok: true },
+      { region: 'europe-west2', ok: true, problems: [`the idle share of 1 HTTP candidate could not be read: ${message.slice(0, 300)}`] },
+      { region: 'global', ok: true, problems: [`the idle share of 2 HTTP candidates could not be read: ${message.slice(0, 300)}`] },
+    ]);
+    expect([...share(named(rules, 'dmt-demo-mig-app')), named(rules, 'dmt-demo-mig-app')!.idleReadAt]).toEqual([150, 12, '2026-11-08T12:00:00.000Z']);
+    // Never read: no share, and no time.
+    expect('idleReadAt' in named(rules, 'dmt-demo-app')!).toBe(false);
+    expect('idleReadAt' in named(rules, 'dmt-demo-regional-app')!).toBe(false);
+  });
+
+  it('a Monitoring that answers says no problem, and its shares carry no time: the scan dates them', async () => {
+    const w = devProject();
+    const stored = [{ id: `projects/${PROJECT}/global/backendServices/dmt-demo-mig-app`, region: 'global', idleHours7d: 150, requests7d: 12, idleReadAt: '2026-11-08T12:00:00.000Z' }];
+    const { rules, regions } = await scanProject(w, { project: w.project, managed: ONBOARDED, stored, now: NOW });
+    expect(regions).toEqual([{ region: 'europe-west1', ok: true }, { region: 'global', ok: true }]);
+    expect([...share(named(rules, 'dmt-demo-mig-app')), 'idleReadAt' in named(rules, 'dmt-demo-mig-app')!]).toEqual([168, 0, false]);
   });
 });

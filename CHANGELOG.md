@@ -5,6 +5,26 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
+## Unreleased
+
+- **Discovery: an idle share CloudWatch or Cloud Monitoring did not give is said on the run:** since 0.24.0's fix a
+  region is scanned when CloudWatch fails, its candidates keeping their stored idle share, as a Google Cloud project's
+  do when Monitoring fails; the only trace was a log line (`CloudWatchIdleFailed`, `GoogleIdleFailed`), so a refusal
+  that lasts (a role without `cloudwatch:GetMetricData`, Monitoring turned off) froze the shares unseen. The run now
+  says it where it says what a scan could not read, the target's `problems` (`GET /api/discovery`, the Discovery view's
+  notice under the last run): on the AWS region, and on each region of the project whose candidates were not read
+  (`global` for a global load balancer's), once an error, with the cloud's error cut at 300 characters: `the idle share
+  of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded`, the text a standalone candidate's share
+  already had. A run with only such problems is still `ok`, and the log lines stay.
+- **A candidate's idle share says when it was read:** `idleReadAt` (an addition to `GET /api/discovery/candidates`, and
+  to a workload's row asked with `idle=1` and its view, which show its candidate's share): the time of its region's
+  last scan, or an earlier one for a share a scan kept because the cloud's metrics failed; absent without a share, for
+  a candidate gone, and where the time is not known. The idle bar's tooltip says it (`Read 3 h ago (…)`), adding `the
+  last discovery run did not read it` in the Discovery view when the share is older than the last run; a workload's
+  7-day bar says it after its hours without requests. A run still writes only the candidates that changed: a
+  candidate's item holds the time only while its share is a kept one, the others are dated by their account's scan
+  state.
+
 ## 0.28.0 — 2026-12-06
 
 Router 0.45.0. Access: nothing to apply again (the access and organization modules, the AWS CLI script, the routers'

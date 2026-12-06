@@ -11,6 +11,7 @@ import { scanProject, type ProjectScan } from './gcp-scan.js';
 import { discoverGoogleRouters, listProjects, type GooglePort, type GoogleSummary } from './google.js';
 import { errorText } from './error-text.js';
 import { scanAccounts, targetPairs } from './filters.js';
+import { idleReadAtOf } from './idle-share.js';
 import { nextCandidates } from './lifecycle.js';
 import { lint, lintCounters, sumCounters, type LintCounters } from './lint.js';
 import { loadInventory, type OrganizationsPort } from './org.js';
@@ -50,10 +51,11 @@ export interface RunDeps {
   discoveryOnly?(credentials: unknown): Promise<boolean>;
   // Whether a CloudTrail trail logs the management writes of the region (event refresh, packaging design §5).
   trails?(credentials: unknown, region: string): Promise<boolean>;
-  // storedIdle: the account's stored idle shares, by candidate, for the target groups CloudWatch fails for. standalone: the
-  // perimeter's standalone scan is on (its candidates too), and onStandalone is told what it could not read.
+  // storedIdle: the account's stored idle shares, by candidate, for the target groups CloudWatch fails for. onProblems is
+  // told the idle shares of HTTP candidates it could not read. standalone: the perimeter's standalone scan is on (its
+  // candidates too), and onStandalone is told what it could not read.
   scan(credentials: unknown, where: { account: string; region: string }, options?: {
-    storedIdle: () => Promise<Map<string, IdleShare>>; standalone?: boolean; onStandalone?: (report: StandaloneReport) => void;
+    storedIdle: () => Promise<Map<string, IdleShare>>; onProblems?: (problems: string[]) => void; standalone?: boolean; onStandalone?: (report: StandaloneReport) => void;
   }): Promise<DiscoveredRule[]>;
   now?: () => number;
   concurrency?: number; // regions of an account scanned at once (8)
@@ -249,6 +251,11 @@ const skipOf = (skipped: { reason: string; pairs: number }[]) => (reason: string
   if (entry) entry.pairs += 1;
   else skipped.push({ reason, pairs: 1 });
 };
+// A stored candidate's idle share as a scan keeps it when its cloud's metrics fail: with the time it was read.
+const storedShare = (c: AnyCandidate, state: AccountScan | null): IdleShare => {
+  const idleReadAt = idleReadAtOf(c, state);
+  return { idleHours7d: c.idleHours7d ?? null, requests7d: c.requests7d ?? null, ...(idleReadAt ? { idleReadAt } : {}) };
+};
 const scannedRegion = (regions: AccountScan['regions'], region: string, rules: DiscoveredRule[], at: string) => {
   regions[region] = { scannedAt: at, emptyRuns: rules.length ? 0 : (regions[region]?.emptyRuns ?? 0) + 1, skippedRuns: 0 };
 };
@@ -367,17 +374,20 @@ export async function scanAccount(deps: RunDeps, { runId, account, only }: { run
   }
 
   // The account's stored idle shares, read once and only when a region's CloudWatch fails (the cloud duplication design's
-  // B9): its target groups keep theirs, and the region is scanned all the same.
+  // B9): its target groups keep theirs, each with the time it was read (its own when it was kept before, else its region's
+  // last scan), and the region is scanned all the same, the run saying what it could not read.
   let shares: Promise<Map<string, IdleShare>> | undefined;
-  const storedIdle = () => (shares ??= deps.store.accountCandidates(account).then((all) => new Map(all.map((c) => [c.id, { idleHours7d: c.idleHours7d ?? null, requests7d: c.requests7d ?? null }]))));
+  const storedIdle = () => (shares ??= deps.store.accountCandidates(account).then((all) => new Map(all.map((c) => [c.id, storedShare(c, state)]))));
   await pool(toScan, deps.concurrency ?? 8, async (region) => {
     const started = now();
     try {
       let report: StandaloneReport | undefined;
+      const unreadIdle: string[] = [];
       const standalone = config.standalone === 'on' ? { standalone: true, onStandalone: (r: StandaloneReport) => { report = r; } } : {};
-      const rules = synthetic ? syntheticRules(account, region) : await deps.scan(credentials, { account, region }, { storedIdle, ...standalone });
+      const rules = synthetic ? syntheticRules(account, region) : await deps.scan(credentials, { account, region }, { storedIdle, onProblems: (said) => { unreadIdle.push(...said); }, ...standalone });
       const r = report as StandaloneReport | undefined;
-      results.push({ account, region, ok: true, rules, ms: now() - started, ...(r?.problems.length ? { problems: r.problems } : {}), ...(r?.unread.length ? { unread: r.unread } : {}) });
+      const problems = [...unreadIdle, ...(r?.problems ?? [])];
+      results.push({ account, region, ok: true, rules, ms: now() - started, ...(problems.length ? { problems } : {}), ...(r?.unread.length ? { unread: r.unread } : {}) });
       scannedRegion(regions, region, rules, at);
     } catch (err) {
       results.push({ account, region, ok: false, error: errorText(err), rules: [], ms: now() - started });
@@ -438,8 +448,10 @@ async function scanProjectStep(deps: RunDeps, { runId, account, at, config, inve
     if (!google || !connected) throw new Error(NO_CONNECTION);
     routers = (await google.registry.list()).filter((r) => r.cloud === 'gcp' && r.account === account);
     const managed = (await Promise.all(routers.map((r) => google.routerWorkloads(account, r.region)))).flat();
-    // Its HTTP candidates, and with the perimeter's standalone scan on, its standalone ones (plan 5).
-    scan = await scanProject(google, { project: account, managed, stored, now, log: deps.log, standalone: config.standalone === 'on' });
+    // Its HTTP candidates, and with the perimeter's standalone scan on, its standalone ones (plan 5). Each stored share with
+    // the time it was read: the scan keeps it when Monitoring fails.
+    const dated = stored.map((c) => ({ ...c, ...storedShare(c, state) }));
+    scan = await scanProject(google, { project: account, managed, stored: dated, now, log: deps.log, standalone: config.standalone === 'on' });
   } catch (err) {
     error = errorText(err);
     cause = err;
@@ -455,7 +467,8 @@ async function scanProjectStep(deps: RunDeps, { runId, account, at, config, inve
   const own = { accounts: inventory.accounts.filter((a) => a.id === account), ous: inventory.ous };
   const skip = skipOf(skipped);
   // The standalone scan's problems are the project's: said once, on its first pair scanned; the kinds it could not read, on each.
-  let problems = scan?.standalone?.problems.length ? scan.standalone.problems : undefined;
+  // The idle shares of HTTP candidates Monitoring failed for are their region's, said first.
+  let standaloneProblems = scan?.standalone?.problems ?? [];
   const unread = scan?.standalone?.unread.length ? scan.standalone.unread : undefined;
   for (const p of targetPairs(config, own, { [account]: known })) {
     if (!p.scan) {
@@ -468,8 +481,9 @@ async function scanProjectStep(deps: RunDeps, { runId, account, at, config, inve
       continue;
     }
     const rules = scan.rules.filter((r) => r.region === p.region);
-    results.push({ account, region: p.region, ok: true, rules, ms, ...(problems ? { problems } : {}), ...(unread ? { unread } : {}) });
-    problems = undefined;
+    const problems = [...(pair?.problems ?? []), ...standaloneProblems];
+    results.push({ account, region: p.region, ok: true, rules, ms, ...(problems.length ? { problems } : {}), ...(unread ? { unread } : {}) });
+    standaloneProblems = [];
     scannedRegion(regions, p.region, rules, at);
   }
 

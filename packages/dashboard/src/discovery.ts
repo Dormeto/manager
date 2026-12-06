@@ -4,7 +4,7 @@ import type { Cloud } from '@dormeto/fleet/clouds';
 import { mdiCancel, mdiCheckCircleOutline, mdiEyeOffOutline, mdiFilterOffOutline, mdiHelpCircleOutline, mdiLogoutVariant, mdiMagnifyRemoveOutline, mdiPlusCircleOutline,
   mdiSleepOff } from '@mdi/js';
 import { cloudWords } from './cloud-words';
-import { percent } from './format';
+import { exactTime, percent, relative } from './format';
 
 export const STATUSES: Status[] = ['pending-onboarding', 'pending-offboarding', 'managed', 'ineligible', 'dismissed', 'excluded', 'out-of-scope', 'gone'];
 
@@ -105,6 +105,15 @@ export function idleText(c: { idleHours7d: number; requests7d?: number | null; r
 export function idleLine(c: { idleHours7d: number; requests7d?: number | null; resource?: ResourceKind }, cloud: Cloud = 'aws'): string {
   return `${c.resource ? 'Idle' : 'Requests'}: ${idleText(c, cloud).detail}`;
 }
+
+// When an idle share was read, for its tooltip: the relative time with the exact one, as a 7-day bar's facts. A share a scan
+// could not read (CloudWatch or Cloud Monitoring failed: the run says it on the region) is the one read before; `stale` says so.
+export const idleReadText = (idleReadAt: string, now = Date.now(), { stale = false } = {}): string =>
+  `Read ${relative(idleReadAt, now)} (${exactTime(idleReadAt)})${stale ? ': the last discovery run did not read it.' : '.'}`;
+// A share the last run did not read: read before that run started (a kept share, a region whose scan failed, an account the
+// run left out), once the run is over (a run still scanning has not reached every account). No time (an earlier API): not said.
+export const idleStale = (idleReadAt: string | undefined, lastRun: { startedAt: string; status: string } | null): boolean =>
+  Boolean(idleReadAt && lastRun && lastRun.status !== 'running' && idleReadAt < lastRun.startedAt);
 
 // From red (always busy) through amber to green (always idle: the most to save).
 export const idleColor = (idleHours7d: number): string => `hsl(${Math.round((120 * Math.min(Math.max(idleHours7d, 0), 168)) / 168)} 70% 42%)`;

@@ -228,6 +228,19 @@ describe('a Google Cloud standalone candidate\'s idle share', () => {
     expect(again[path(`zones/${ZONE}/instances/build-agent`)]!.idleHours7d).toBe(160);
     expect(again[path('instances/orders')]!.idleHours7d).toBe(167);
   });
+
+  it('a kept share keeps the time it was read; a share Monitoring gave, or none, carries no time', async () => {
+    const w = world();
+    const first = byId((await scan(w)).rules);
+    // The run gives each stored share its reading time; reports had no point all week: no share to date.
+    const stored = Object.values(first).map((c) => ({ id: c.id, region: c.region, idleHours7d: c.idleHours7d, kind: 'standalone', idleReadAt: '2026-11-08T12:00:00.000Z' }));
+    const read = byId((await scanProject(w, { project: w.project, managed: ROWS, now: NOW, standalone: true, stored })).rules);
+    expect([read[path('instances/orders')]!.idleHours7d, 'idleReadAt' in read[path('instances/orders')]!]).toEqual([167, false]);
+    w.pointsError = new GoogleError({ status: 503, reason: 'UNAVAILABLE', message: 'try later', host: 'monitoring.googleapis.com' });
+    const kept = byId((await scanProject(w, { project: w.project, managed: ROWS, now: NOW, standalone: true, stored })).rules);
+    expect([kept[path('instances/orders')]!.idleHours7d, kept[path('instances/orders')]!.idleReadAt]).toEqual([167, '2026-11-08T12:00:00.000Z']);
+    expect([kept[path('instances/reports')]!.idleHours7d, 'idleReadAt' in kept[path('instances/reports')]!]).toEqual([null, false]);
+  });
 });
 
 describe('criteria and exclusions on a Google Cloud standalone candidate', () => {

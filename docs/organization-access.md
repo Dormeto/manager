@@ -28,6 +28,15 @@ already stored stay as they were until the role is applied again: apply the `acc
 the release in each member account to see the databases. `DmtCommandRole` and `DmtRouterBoundary` need nothing new: a standalone workload is
 onboarded by its router, whose own roles start and stop it.
 
+A region whose CloudWatch fails (a throttling, a role without `cloudwatch:GetMetricData`) is scanned all the same: its
+candidates keep the idle share they had (none if they never had one), and the run says it on the region, with CloudWatch's
+error, once an error: `the idle share of 5 HTTP candidates could not be read: ThrottlingException: Rate exceeded` (a
+standalone candidate's likewise, `… of 3 standalone candidates …`). Such a run is still `ok`: the Discovery view lists the
+lines under the last run ("The last run read these accounts and regions without all it should"), `GET /api/discovery`
+gives them as the target's `problems`, and the discovery function logs `CloudWatchIdleFailed`. A candidate's `idleReadAt`
+(`GET /api/discovery/candidates`, and a workload's row and view) says when its idle share was read: at its region's last
+scan, or earlier for a share a scan kept; the idle bar's tooltip says it, and that the last run did not read it.
+
 The routers' events go to the manager's bus (`dmt-<env>-manager`). Its policy admits the organization's principals (the
 manager's account alone without an organization) for the sources `dormeto.router` and `aws.elasticloadbalancing` (the
 forwarders' load balancer changes, event-driven refresh) only (`events:source`): a Google Cloud router's source,
@@ -107,7 +116,10 @@ the manager. The manager never changes a Google Cloud IAM policy, and no `gcloud
   onboarded with dormeto gcp workloads onboard, after dormeto gcp workloads access grant`), or managed when a router's
   workload names it, a napped one too (its URL map names the waker's backend service). The router's preview, at the onboarding, has the last word.
   The idle share is estimated: Google samples the load balancer's metrics; when Monitoring fails or is turned off, a
-  candidate keeps the idle share it had (none if it never had one). A project whose Compute Engine is turned off has
+  candidate keeps the idle share it had (none if it never had one), and the run says it on each region whose candidates
+  were not read (`global` for a global load balancer's), with Google's error, as an AWS region's: `the idle share of 5
+  HTTP candidates could not be read: Permission monitoring.timeSeries.list denied` (the run is still `ok`; the log line is
+  `GoogleIdleFailed`). Its `idleReadAt` says when the share was read. A project whose Compute Engine is turned off has
   nothing to find; one that fails (a failed read, `projects.search` itself) is recorded in the run and no candidate of it
   becomes `gone`. A region Compute Engine answers unreachable fails where a candidate is stored or a candidate's backend
   is, and is no error elsewhere (some regions answer so on every call). A project that leaves the scopes has its

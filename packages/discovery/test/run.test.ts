@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runDiscovery } from '../src/run.js';
+import { finalizeRun, planRun, runDiscovery, scanAccount } from '../src/run.js';
 import { A, B, C, config, filter, rule } from './fixtures.js';
 import { HOUR, setup } from './run-fakes.js';
 
@@ -162,6 +162,51 @@ describe('runDiscovery', () => {
     expect(run.targets.map((t) => [t.region, t.status, t.error])).toEqual([
       ['eu-west-1', 'error', 'ProvisionedThroughputExceededException: Throughput exceeds the current capacity of your table'], ['eu-west-3', 'ok', undefined],
     ]);
+  });
+
+  // The backlog's row after B9: a refusal that lasts is said on the run's region, and the kept share says when it was read.
+  it('says on a region the idle shares its scan could not read, the run still ok, and dates the kept share by the region\'s last scan, written once', async () => {
+    const s = setup({ cfg: config({ regions: ['eu-west-1', 'eu-west-3'], filters: [filter('a', [{ accountIds: [A.id] }])] }) });
+    await s.ready;
+    const PROBLEM = 'the idle share of 1 HTTP candidate could not be read: AccessDenied: not authorized to perform: cloudwatch:GetMetricData';
+    let failing = false;
+    // eu-west-1's CloudWatch fails while `failing`: its scan says it and asks for the shares, as scanRegion does.
+    s.deps.scan = async (_c, where, options) => {
+      const id = `rule-${where.account}-${where.region}`;
+      if (!failing || where.region !== 'eu-west-1') return [rule({ id, account: where.account, region: where.region, idleHours7d: 100, requests7d: 9 })];
+      options!.onProblems?.([PROBLEM]);
+      return [rule({ id, account: where.account, region: where.region, idleHours7d: null, requests7d: null, ...(await options!.storedIdle()).get(id) })];
+    };
+    const first = await runDiscovery(s.deps, { source: 'manual' });
+    expect(first.targets.map((t) => t.problems)).toEqual([undefined, undefined]);
+    const stored = async () => Object.fromEntries((await s.store.listCandidates()).map((c) => [c.region, c]));
+    expect('idleReadAt' in (await stored())['eu-west-1']!).toBe(false);
+
+    failing = true;
+    s.advance(24 * HOUR);
+    const second = await runDiscovery(s.deps, { source: 'manual' });
+    expect([second.status, second.targets]).toEqual(['ok', [
+      { account: A.id, region: 'eu-west-1', status: 'ok', ms: 0, rules: 1, problems: [PROBLEM] },
+      { account: A.id, region: 'eu-west-3', status: 'ok', ms: 0, rules: 1 },
+    ]]);
+    // Read by the first run's scan of the region: its time in the account's scan state then.
+    const kept = (await stored())['eu-west-1']!;
+    expect([kept.idleHours7d, kept.requests7d, kept.idleReadAt]).toEqual([100, 9, first.startedAt]);
+    expect('idleReadAt' in (await stored())['eu-west-3']!).toBe(false);
+
+    // Still failing: the share keeps its time, and nothing is written again.
+    s.advance(24 * HOUR);
+    const third = await planRun(s.deps, { source: 'manual' });
+    expect(await scanAccount(s.deps, { runId: third.runId, account: A.id })).toEqual({ account: A.id, ok: true, written: 0 });
+    expect((await finalizeRun(s.deps, third)).targets[0]!.problems).toEqual([PROBLEM]);
+    expect((await stored())['eu-west-1']!.idleReadAt).toBe(first.startedAt);
+
+    // CloudWatch answers again: the share is this scan's, its own time gone.
+    failing = false;
+    s.advance(24 * HOUR);
+    const fourth = await runDiscovery(s.deps, { source: 'manual' });
+    expect(fourth.targets.map((t) => t.problems)).toEqual([undefined, undefined]);
+    expect('idleReadAt' in (await stored())['eu-west-1']!).toBe(false);
   });
 
   it('scans at most 8 pairs at a time', async () => {

@@ -9,6 +9,7 @@ import IdleBar from '../src/components/IdleBar.vue';
 import BackendKinds from '../src/components/BackendKinds.vue';
 import RegionLabel from '../src/components/RegionLabel.vue';
 import StatusChip from '../src/components/DiscoveryStatusChip.vue';
+import { exactTime } from '../src/format';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // jsdom has no ResizeObserver nor visualViewport, which the Vuetify overlays use to position their content.
@@ -98,6 +99,18 @@ describe('discovery cells', () => {
     const tip = await tooltipOf(w, '.idle-bar');
     expect(tip).toContain('154 of 168 hours without any request');
     expect(tip).toContain('CloudWatch');
+  });
+
+  it('dates the idle share in its tooltip when the API says when it was read, and says a share the last run did not read', async () => {
+    const now = Date.parse('2026-10-04T12:00:00.000Z');
+    const fresh = await tooltipOf(render(IdleBar, { idleHours7d: 154, requests7d: 1234, readAt: '2026-10-04T09:00:00.000Z', now }), '.idle-bar');
+    expect(fresh).toContain(`Read 3 h ago (${exactTime('2026-10-04T09:00:00.000Z')}).`);
+    wrapper!.unmount();
+    const stale = await tooltipOf(render(IdleBar, { idleHours7d: 154, requests7d: 1234, readAt: '2026-10-01T12:00:00.000Z', now, stale: true }), '.idle-bar');
+    expect(stale).toContain(`Read 3 d ago (${exactTime('2026-10-01T12:00:00.000Z')}): the last discovery run did not read it.`);
+    wrapper!.unmount();
+    // An earlier API, or a share whose time is not known: no date.
+    expect(await tooltipOf(render(IdleBar, { idleHours7d: 154, requests7d: 1234 }), '.idle-bar')).not.toContain('Read ');
   });
 
   it('says in the tooltip that a Google Cloud idle share is estimated from Cloud Monitoring\'s sampled metrics', async () => {

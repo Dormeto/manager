@@ -8,6 +8,7 @@ import * as components from 'vuetify/components';
 import * as directives from 'vuetify/directives';
 import DiscoveryView from '../src/views/DiscoveryView.vue';
 import DmTable from '../src/components/DmTable.vue';
+import IdleBar from '../src/components/IdleBar.vue';
 import OnboardDialog from '../src/components/OnboardDialog.vue';
 import { useSession } from '../src/stores/session';
 import { download } from '../src/table-export';
@@ -233,6 +234,24 @@ describe('Discovery view, a Google Cloud candidate', () => {
     for (const href of hrefs) expect(href).toContain('console.cloud.google.com');
     expect(hrefs).toContain('https://console.cloud.google.com/net-services/loadbalancing/details/http/shop-lb?project=dormeto-dev');
     wrapper.unmount();
+  });
+
+  it('gives a candidate\'s idle bar the time its share was read, and whether the last run read it', async () => {
+    const run = { startedAt: '2026-10-07T06:00:00.000Z', finishedAt: '2026-10-07T06:00:47.000Z', trigger: 'schedule', status: 'ok', targets: [], counts: {}, lint: [] };
+    server.discovery = () => ({ lastRun: run, counts: { 'pending-onboarding': 1 } });
+    try {
+      // Kept by that run (its region's CloudWatch failed): read by an earlier one.
+      server.row = { idleHours7d: 120, requests7d: 4_000, idleReadAt: '2026-10-06T06:00:03.000Z' };
+      const kept = await mountView();
+      expect(kept.findComponent(IdleBar).props()).toMatchObject({ readAt: '2026-10-06T06:00:03.000Z', stale: true });
+      kept.unmount();
+      server.row = { idleHours7d: 120, requests7d: 4_000, idleReadAt: '2026-10-07T06:00:03.000Z' };
+      const read = await mountView();
+      expect(read.findComponent(IdleBar).props()).toMatchObject({ readAt: '2026-10-07T06:00:03.000Z', stale: false });
+      read.unmount();
+    } finally {
+      delete server.discovery;
+    }
   });
 
   it('keeps an AWS candidate\'s idle share without the word', async () => {

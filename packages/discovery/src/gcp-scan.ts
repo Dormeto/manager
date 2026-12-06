@@ -18,21 +18,27 @@ import type { WorkloadSummary } from '@dormeto/fleet';
 import { GoogleError } from '@dormeto/google';
 import { errorText } from './error-text.js';
 import { idleOfProject } from './gcp-idle.js';
+import { idleUnread, keptShare } from './idle-share.js';
 import { idleTargetOf, listCloudSql, standaloneIdleOf, standaloneRules, type Backing, type GInstance, type GManager, type SqlInstance, type StandaloneRow } from './gcp-standalone.js';
 import type { GooglePort } from './google.js';
-import type { BackendKind, Candidate, DiscoveredRule, ResourceKind, ScannedRule, StandaloneRule } from './types.js';
+import type { BackendKind, Candidate, DiscoveredRule, IdleShare, ResourceKind, ScannedRule, StandaloneRule } from './types.js';
 
 type Call = GooglePort['call'];
 type LbKind = NonNullable<ScannedRule['lb']>['kind'];
 
 // The router's row of a workload (WS#<project>#<region>#<id>), as the router's reports write it: names, not paths.
 export type ManagedRow = Pick<WorkloadSummary, 'workloadId' | 'region' | 'backendService' | 'wakerBackendService' | 'urlMap' | 'lb'>;
-// A candidate of the project the store holds: where it is, and the idle share it was given last (a standalone one's requests none).
-export type StoredCandidate = Pick<Candidate, 'id' | 'region' | 'idleHours7d' | 'goneAt'> & { requests7d?: number | null; kind?: string };
+// A candidate of the project the store holds: where it is, and the idle share it was given last (a standalone one's requests
+// none) with the time it was read (the run's: idle-share.ts idleReadAtOf).
+export type StoredCandidate = Pick<Candidate, 'id' | 'region' | 'idleHours7d' | 'goneAt'> & { requests7d?: number | null; kind?: string; idleReadAt?: string };
+
+const shareOf = (c: StoredCandidate): IdleShare => ({ idleHours7d: c.idleHours7d, requests7d: c.requests7d ?? null, ...(c.idleReadAt ? { idleReadAt: c.idleReadAt } : {}) });
 
 export interface ProjectScan {
   rules: DiscoveredRule[];
-  regions: { region: string; ok: boolean; error?: string }[]; // `global` and each region where the scan found something
+  // `global` and each region where the scan found something. problems: the idle shares of its HTTP candidates Monitoring
+  // failed for, one text an error (the run says them on the region's pair).
+  regions: { region: string; ok: boolean; error?: string; problems?: string[] }[];
   // With the standalone scan (plan 5): what it could not read, and the kinds whose stored candidates stay as they were.
   standalone?: { problems: string[]; unread: ResourceKind[] };
 }
@@ -502,11 +508,19 @@ export async function scanProject(port: Pick<GooglePort, 'call'>, { project, man
     }
   }));
   const kept = rules.filter((r) => !failed.has(r.region)).sort((a, b) => a.id.localeCompare(b.id));
-  // The idle share of the candidates not ineligible, a Monitoring that fails keeping the stored one (§7.3).
+  // The idle share of the candidates not ineligible, a Monitoring that fails keeping the stored one (§7.3) and said on each
+  // region whose candidates it left unread, once an error.
+  const unreadIdle = new Map<string, Map<string, number>>(); // region -> the error -> its candidates
   const idle = await idleOfProject(port, {
     project, now, log,
     candidates: kept.filter((r) => r.eligibility !== 'ineligible').map((r) => ({ id: r.id, backendService: r.targetGroup ?? '', urlMap: r.loadBalancer, region: r.region, kind: r.lb?.kind })),
-    stored: new Map(stored.filter((c) => c.kind !== 'standalone').map((c) => [c.id, { idleHours7d: c.idleHours7d, requests7d: c.requests7d ?? null }])),
+    stored: new Map(stored.filter((c) => c.kind !== 'standalone').map((c) => [c.id, shareOf(c)])),
+    failed: (members, error) => {
+      for (const c of members) {
+        const errors = unreadIdle.get(c.region) ?? unreadIdle.set(c.region, new Map()).get(c.region)!;
+        errors.set(error, (errors.get(error) ?? 0) + 1);
+      }
+    },
   });
   const http = kept.map((r) => ({ ...r, ...idle.get(r.id) }));
   if (!standalone) return { rules: http, regions: regionsOf() };
@@ -603,8 +617,11 @@ export async function scanProject(port: Pick<GooglePort, 'call'>, { project, man
   // Their idle share by the default signals, a read that fails keeping the stored share and said in the run.
   const read = standaloneKept.filter((r) => r.eligibility !== 'ineligible');
   const share = await standaloneIdleOf(call, { project, now, targets: read.map((r) => idleTargetOf(r, instances.map((i) => i.item))) });
-  const storedShare = new Map(stored.map((c) => [c.id, c.idleHours7d]));
-  for (const r of read) r.idleHours7d = share.shares.has(r.id) ? share.shares.get(r.id)! : storedShare.get(r.id) ?? null;
+  const storedShare = new Map(stored.map((c) => [c.id, shareOf(c)]));
+  for (const r of read) {
+    const { idleHours7d, idleReadAt } = share.shares.has(r.id) ? { idleHours7d: share.shares.get(r.id)!, idleReadAt: undefined } : keptShare(storedShare.get(r.id));
+    Object.assign(r, { idleHours7d }, idleReadAt ? { idleReadAt } : {});
+  }
   for (const f of share.failed) {
     problems.push(`the idle share of ${f.ids.length} standalone candidate${f.ids.length === 1 ? '' : 's'} could not be read: ${f.error}`);
     log?.warn('GoogleStandaloneIdleFailed', { project, standalone: f.ids.length, error: f.error.slice(0, 300) });
@@ -612,6 +629,10 @@ export async function scanProject(port: Pick<GooglePort, 'call'>, { project, man
   return { rules: [...http, ...standaloneKept satisfies StandaloneRule[]], regions: regionsOf(), standalone: { problems, unread } };
 
   function regionsOf() {
-    return [...seen].sort().map((region) => (failed.has(region) ? { region, ok: false, error: failed.get(region)! } : { region, ok: true }));
+    return [...seen].sort().map((region) => {
+      if (failed.has(region)) return { region, ok: false, error: failed.get(region)! };
+      const unread = [...(unreadIdle.get(region) ?? [])].map(([error, count]) => idleUnread(count, error));
+      return { region, ok: true, ...(unread.length ? { problems: unread } : {}) };
+    });
   }
 }
