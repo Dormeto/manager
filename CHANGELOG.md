@@ -31,7 +31,7 @@ CLI script, of the same release).
   is asked among the list's calls, and its answer, or that it did not answer, is kept a minute (an answer older
   than the manager's own record of the router is dropped). A row has no `upgrade` when the router had to be asked and
   did not answer, and, in the Overview's rows, which never ask, when nothing is kept. A router at the release whose
-  last upgrade to it failed while its install record still names another version (`recorded` in the router's answer)
+  last upgrade to it failed while its install record still names an older version (`recorded` in the router's answer)
   is offered the upgrade again, the router finishing it: where its answer is read (its
   details, the operation), and in the Routers list once the operation's `upgrade` step has ended failed after the
   router's upgrade failed or did not end. The step then marks the router's registry record (`upgradeUnfinished`,

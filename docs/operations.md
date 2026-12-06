@@ -223,8 +223,8 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   When the `upgrade` step ends failed after the router's upgrade failed or did not
   end, the router's registry record is marked (`upgradeUnfinished`, the version): the Routers list then asks that
   router even at the release's version, and offers the upgrade again while the router reads its last upgrade failed
-  for it and its install record (`recorded` in its answer) names another version. The mark goes when an upgrade ends
-  done or the router no longer reads it so: a record at that version (the CLI installed it after the failed upgrade),
+  for it and its install record (`recorded` in its answer) names an older version. The mark goes when an upgrade ends
+  done or the router no longer reads it so: a record at that version or later (the CLI installed it after the failed upgrade),
   or an answer without `recorded`, is up to date. A workload the CLI
   onboarded is renamed, tagged and set through the manager and, a VM or managed instance group one, offboarded; a GKE workload and one whose
   onboarding turned request logs on are not: their offboarding fails at `locate`, before anything changes, with `dormeto gcp

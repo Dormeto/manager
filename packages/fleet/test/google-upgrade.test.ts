@@ -2,7 +2,7 @@
 // beside the router's version, and the verdict the API, the dashboard and the CLI read.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GOOGLE_UPGRADE_MINIMUM, googleUpgrade, readGooglePin, type GooglePin } from '../src/clouds.js';
+import { GOOGLE_UPGRADE_MINIMUM, googleUpgrade, readGooglePin, type GooglePin, googleUpgradeUnfinished } from '../src/clouds.js';
 import { googlePin } from '../src/google-pin.js';
 import * as fleet from '../src/index.js';
 
@@ -93,6 +93,10 @@ describe('googleUpgrade', () => {
     const at = { ...ROUTER, version: '0.45.0' };
     // A failed upgrade, then the CLI's install of the same version: the record is at the release, nothing is left to finish.
     expect(googleUpgrade({ ...ANSWER, recorded: '0.45.0', last: lost }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    // A record later than the release (the CLI installed a newer router): nothing of that upgrade is left to finish.
+    expect(googleUpgradeUnfinished({ ...ANSWER, recorded: '0.45.1', last: lost }, '0.45.0')).toBe(false);
+    expect(googleUpgradeUnfinished({ ...ANSWER, recorded: 'later', last: lost }, '0.45.0')).toBe(false);
+    expect(googleUpgradeUnfinished({ ...ANSWER, recorded: '0.44.0', last: lost }, '0.45.0')).toBe(true);
     // No recorded (no install record, or none with a version), or one that is no version's text.
     for (const recorded of [undefined, null, '', 45]) {
       expect(googleUpgrade({ ...ANSWER, ...(recorded === undefined ? {} : { recorded: recorded as string }), last: lost }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });

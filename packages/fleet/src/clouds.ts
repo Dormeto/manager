@@ -102,11 +102,11 @@ export function googleUpgradeText(reason: GoogleUpgradeReason | string, project:
   }
 }
 // Whether a router's answer reads its upgrade to `version` unfinished: its last upgrade failed for that version, and its
-// install record names another one.
+// install record names an older one (a later one is an install by the CLI since: nothing of that upgrade is left).
 export function googleUpgradeUnfinished(answer: GoogleUpgradeAnswer | null | undefined, version: string): boolean {
   const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
   const recorded: unknown = answer?.recorded;
-  return typeof last === 'object' && last?.state === 'failed' && last.version === version && typeof recorded === 'string' && recorded !== '' && recorded !== version;
+  return typeof last === 'object' && last?.state === 'failed' && last.version === version && typeof recorded === 'string' && /^\d+\.\d+\.\d+/.test(recorded) && compareVersions(recorded, version) < 0;
 }
 // Whether the manager upgrades a Google Cloud router, from one verdict for the API, the dashboard and the CLI: `answer` is
 // the `router` action's `upgrade`, `running` the router and the version it runs ('' when unknown: the router then says),
@@ -119,7 +119,7 @@ export function googleUpgrade(answer: GoogleUpgradeAnswer | null | undefined, ru
   };
   if (pin.version === null || pin.version !== pinned) return no('no-release', pinned);
   // At the pin's version or later: up to date, unless the router's last upgrade to that version reads failed while it
-  // runs it and its install record (`recorded`) names another version (its work gave up after the controller's swap): the
+  // runs it and its install record (`recorded`) names an older version (its work gave up after the controller's swap): the
   // router takes the same request again and finishes it, so the upgrade is offered, the router's other refusals holding.
   // A record at the pin's version (the CLI installed it after the failed upgrade) leaves nothing to finish: the router
   // would refuse `not-newer`. So does an answer without `recorded`: every router with the action says it when it has one.
