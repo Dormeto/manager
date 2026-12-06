@@ -5,7 +5,10 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
-## Unreleased
+## 0.27.0 — 2026-12-06
+
+Router 0.44.0. Access: nothing to apply again (the access and organization modules, the AWS CLI script, the routers'
+boundary and Kubernetes rights are unchanged).
 
 - **A check no longer undoes the nap it has just asked for (router):** the check applies the schedules, then checks
   each workload from the state it read. A scheduled nap that started in between had switched the route to the waker,
