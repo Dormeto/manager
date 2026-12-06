@@ -5,7 +5,10 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
-## Unreleased
+## 0.28.0 — 2026-12-06
+
+Router 0.45.0. Access: nothing to apply again (the access and organization modules, the AWS CLI script, the routers'
+boundary and Kubernetes rights are unchanged).
 
 - **EKS: a KEDA ScaledObject at zero is refused (router):** the onboarding of a Kubernetes workload on EKS, at its
   preview and at the onboarding, refuses an owner whose KEDA `ScaledObject` has `minReplicaCount: 0`, set or left to
