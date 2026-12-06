@@ -1,6 +1,6 @@
 // Organization discovery in the dashboard: statuses, run targets, and criterion editing (dimension values as text).
 import { BACKEND_KINDS as DISCOVERY_BACKEND_KINDS, CRITERION_BACKEND_KINDS, type BackendKind, type Criterion, type LintFinding, type ResourceKind, type RuleRef, type RunTarget, type Status } from '@dormeto/discovery/types';
-import type { Cloud } from '@dormeto/fleet/clouds';
+import { cloudOf, type Cloud } from '@dormeto/fleet/clouds';
 import { mdiCancel, mdiCheckCircleOutline, mdiEyeOffOutline, mdiFilterOffOutline, mdiHelpCircleOutline, mdiLogoutVariant, mdiMagnifyRemoveOutline, mdiPlusCircleOutline,
   mdiSleepOff } from '@mdi/js';
 import { cloudWords } from './cloud-words';
@@ -74,6 +74,47 @@ export function targetText(t: RunTarget): string {
   const where = `${t.account} · ${t.region === '*' ? 'all regions' : t.region}`;
   if (t.status === 'ok') return `${where}: ${t.rules ?? 0} rule${t.rules === 1 ? '' : 's'} in ${((t.ms ?? 0) / 1000).toFixed(1)} s`;
   return `${where}: ${t.status === 'error' ? t.error : t.reason}`;
+}
+
+// The last run's problems of the targets scanned, each said once (the review of the idle share's row): a text several
+// account-regions say, as an organization-wide refusal does, is one line with their count and the first three named. Two texts
+// are one when they differ only by what is each target's own: the count of an idle share text (discovery idle-share.ts and
+// the standalone scans'), which is summed, and its account where the cloud's error names it (AWS's names the role's ARN).
+// What one target alone says reads as it always did, a line a problem with its account and region.
+// `1,204 accounts and regions (a · eu-west-1, a · eu-west-3, b · eu-west-1 and 1,201 more): …`; one account's:
+// `a · 5 regions (eu-west-1, eu-west-3, us-east-1 and 2 more): …`.
+const IDLE_UNREAD = /^the idle share of (\d+) (HTTP|standalone) candidates? could not be read: /;
+const OWN = '\u0000';
+const NAMED = 3;
+export function runProblemLines(targets: RunTarget[]): { key: string; text: string }[] {
+  const groups = new Map<string, { said: { where: string; text: string }[]; accounts: Set<string>; candidates: number; kind?: string; rest: string }>();
+  for (const t of targets) {
+    if (t.status === 'error') continue;
+    const where = `${t.account} · ${t.region === '*' ? 'all regions' : t.region}`;
+    for (const text of t.problems ?? []) {
+      const idle = IDLE_UNREAD.exec(text);
+      const rest = (idle ? text.slice(idle[0].length) : text).replaceAll(t.account, OWN);
+      const key = `${idle?.[2] ?? ''}\n${rest}`;
+      const group = groups.get(key) ?? groups.set(key, { said: [], accounts: new Set(), candidates: 0, ...(idle ? { kind: idle[2]! } : {}), rest }).get(key)!;
+      group.said.push({ where, text });
+      group.accounts.add(t.account);
+      group.candidates += Number(idle?.[1] ?? 0);
+    }
+  }
+  return [...groups].flatMap(([key, g]) => {
+    const wheres = [...new Set(g.said.map((x) => x.where))];
+    if (wheres.length === 1) return g.said.map((x, i) => ({ key: `${key}\n${i}`, text: `${x.where}: ${x.text}` }));
+    // Named as the cloud names what an account is; one account's regions are named under it.
+    const [account] = g.accounts;
+    const owner = cloudWords(cloudOf(account!)).owner.toLowerCase();
+    const alone = g.accounts.size === 1;
+    const rest = g.rest.replaceAll(OWN, alone ? account! : `<${owner}>`);
+    const names = alone ? wheres.map((x) => x.slice(account!.length + 3)) : wheres;
+    const named = names.length > NAMED ? [...names.slice(0, NAMED), `${(names.length - NAMED).toLocaleString('en-US')} more`] : names;
+    const count = wheres.length.toLocaleString('en-US');
+    const text = g.kind ? `the idle share of ${g.candidates} ${g.kind} candidate${g.candidates === 1 ? '' : 's'} could not be read: ${rest}` : rest;
+    return [{ key, text: `${alone ? `${account} · ${count} regions` : `${count} ${owner}s and regions`} (${named.slice(0, -1).join(', ')} and ${named.at(-1)}): ${text}` }];
+  });
 }
 
 export const idleShare = (c: { idleHours7d: number | null }): string | null => (c.idleHours7d === null ? null : percent(c.idleHours7d, 168));

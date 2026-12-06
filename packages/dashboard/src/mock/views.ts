@@ -228,7 +228,7 @@ function httpRow(d: Demo, w: DemoWorkload, now: number, { idle = false, states =
     nextAttemptAt: w.nextAttemptAt === null ? null : iso(w.nextAttemptAt), fallbacks: [], updatedAt: w.updatedAt === null ? null : iso(w.updatedAt),
     pendingWake: w.pendingWake, backends: kinds(w), pauses: pausesOf(d, w), settings: w.settings, ...(w.google ? {} : { targetGroupArn: w.targetGroupArn }),
     stats7d: { ignored: sum(total.ignored), deferred: sum(total.deferred), wakes: sum(total.wakes) },
-    ...(idle && w.idleHours7d !== null ? { idleHours7d: w.idleHours7d, requests7d: w.requests7d, ...idleReadAt(d) } : {}),
+    ...(idle && w.idleHours7d !== null ? { idleHours7d: w.idleHours7d, requests7d: w.requests7d, ...idleReadAt(d, w) } : {}),
     ...(costs ? { states7d: states7d(w, now), costs, energy: energyOf(w, costs) } : {}),
   };
 }
@@ -296,7 +296,7 @@ function httpStatus(d: Demo, w: DemoWorkload, now: number): WorkloadStatus {
     awakeSince: row.awakeSince, wakeStartedAt: row.wakeStartedAt, failedAt: row.failedAt, failure: w.failure, consecutiveFailures: w.consecutiveFailures,
     nextAttemptAt: row.nextAttemptAt ?? null, fallbacks: [], wakeCount: w.wakeCount, holders: w.state === 'WAKING' ? 1 : 0, pendingWake: w.pendingWake, pauses,
     ...(w.google ? w.google : { targetGroupArn: w.targetGroupArn }), source: w.source, cloud: w.cloud, account: w.account, region: w.region, states7d: row.states7d, costs: row.costs, energy: row.energy,
-    ...(w.idleHours7d !== null ? { idleHours7d: w.idleHours7d, requests7d: w.requests7d, ...idleReadAt(d) } : {}), drift: w.drift,
+    ...(w.idleHours7d !== null ? { idleHours7d: w.idleHours7d, requests7d: w.requests7d, ...idleReadAt(d, w) } : {}), drift: w.drift,
     lastRequestAt: lastRequestAt === null ? null : iso(lastRequestAt),
     nap: w.state === 'AWAKE' && !pauses.length && eligibleAt !== null
       ? { eligibleAt: iso(eligibleAt), latestAt: iso(eligibleAt + 5 * MINUTE), inSeconds: Math.max(0, Math.round((eligibleAt - now) / SECOND)) } : null,
@@ -461,10 +461,12 @@ export function accessReport(d: Demo, limit: number): AccessReport {
   };
 }
 
-// When an idle share was read, as the API says it (`idleReadAt`): in the demo, by the last run that finished.
-const idleReadAt = (d: Demo) => {
+// When an idle share was read, as the API says it (`idleReadAt`): the time a kept share's candidate holds (state.ts
+// keepIdleShares), else, in the demo, the last run that finished. of: a workload, whose share is its candidate's.
+const idleReadAt = (d: Demo, of?: { account: string; workloadId: string }) => {
+  const kept = of ? d.candidates.find((c) => c.workloadId === of.workloadId && c.account === of.account)?.idleReadAt : undefined;
   const run = d.runs.findLast((r) => r.record.status !== 'running');
-  return run ? { idleReadAt: run.record.finishedAt } : {};
+  return kept ? { idleReadAt: kept } : run ? { idleReadAt: run.record.finishedAt } : {};
 };
 
 export function candidateView(d: Demo, c: Candidate, now: number) {
@@ -478,7 +480,7 @@ export function candidateView(d: Demo, c: Candidate, now: number) {
     : d.operations.find((o) => running(o) && o.target.account === c.account && o.target.region === c.region
       && (o.type === 'onboard' ? o.target.targetGroupArn === c.targetGroupArn : o.type === 'offboard' && Boolean(c.workloadId) && o.target.workloadId === c.workloadId));
   return {
-    ...c, ...(typeof c.idleHours7d === 'number' && !c.goneAt ? idleReadAt(d) : {}), ...(cloudOf(c.account) === 'gcp' ? { cloud: 'gcp' as const } : {}), ...(c.workloadId && (w || router) ? { workload: { router: router?.name ?? w!.router, workloadId: c.workloadId, name: w?.name ?? c.workloadId } } : {}),
+    ...c, ...(typeof c.idleHours7d === 'number' && !c.goneAt && !c.idleReadAt ? idleReadAt(d) : {}), ...(cloudOf(c.account) === 'gcp' ? { cloud: 'gcp' as const } : {}), ...(c.workloadId && (w || router) ? { workload: { router: router?.name ?? w!.router, workloadId: c.workloadId, name: w?.name ?? c.workloadId } } : {}),
     ...(op ? { operation: { id: op.id, type: op.type as 'onboard' | 'offboard' } } : {}),
   };
 }

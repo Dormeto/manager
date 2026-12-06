@@ -49,7 +49,9 @@ the verdict the API gives a router of its version (the demo's release is 0.46.0;
 runs its own image, and `dmtr-dormeto-dev-asia-northeast1` (0.44.0) is before the upgrade action (each of the three
 shows its sentence and the CLI's command). The project's candidates add a VM, an empty group and a Cloud SQL instance to
 onboard (the last in europe-west3, where the project has no router: the dialog asks which), one of each family the scan
-refuses, and the run says the project `shop-prod`'s Cloud SQL instances were not listed. The first router of `dormeto-dev`
+refuses, and the run says the project `shop-prod`'s Cloud SQL instances were not listed. One AWS account's CloudWatch
+refuses the discovery role: the run says its HTTP candidates' idle share unread on each of its regions (one line in the
+notice under the last run), and their idle bars say the share was read three days before. The first router of `dormeto-dev`
 keeps its HTTP workloads and its version. A dashboard of your own beside a running one takes another port and cache directory (a Vite
 configuration that sets `server.port` and `cacheDir`).
 

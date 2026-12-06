@@ -33,8 +33,8 @@ candidates keep the idle share they had (none if they never had one), and the ru
 error cut at 300 characters, once an error: `the idle share of 5 HTTP candidates could not be read: ThrottlingException:
 Rate exceeded`. A standalone candidate's share says the same words, a line a failed batch with the error whole (`… of 3
 standalone candidates …`). Such a run is still `ok`: the Discovery view lists the lines under the last run ("The last run
-read these accounts and regions without all it should"), `GET /api/discovery` gives them as the target's `problems`, and
-the discovery function logs
+read these accounts and regions without all it should", a text several of them say once, with their count and the first
+three named), `GET /api/discovery` gives them as the target's `problems`, and the discovery function logs
 `CloudWatchIdleFailed`. A candidate's `idleReadAt` (`GET /api/discovery/candidates`, and a workload's row and view) says
 when its idle share was read: at its region's last scan, or, for a share that scan did not read, at the scan that read it
 (a share kept because CloudWatch failed, a standalone candidate's whose kind could not be listed or whose scan is turned

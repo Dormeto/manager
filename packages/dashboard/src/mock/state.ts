@@ -4,6 +4,7 @@ import type { DemoType } from './levels';
 // time; the dashboard's actions change it (naps, wakes, pauses, renames, operations, discovery decisions, users) and
 // what they start finishes over time, as the routers and the workflow would.
 import type { Candidate, DiscoveryConfig, LintFinding, RunRecord, Status } from '@dormeto/discovery/types';
+import { idleUnread } from '@dormeto/discovery/idle-share';
 import type { Failure } from '../failures';
 import type { Day, Schedule } from '../schedule';
 import type { Me } from '../stores/session';
@@ -701,6 +702,7 @@ function build(now: number): Demo {
     c.history = next.status === first.status ? [first] : [first, { at: iso(Math.min(now, Date.parse(c.firstSeenAt) + 2 * DAY)), status: next.status, reason: next.statusReason }];
   }
 
+  keepIdleShares(d, lastRun - 3 * DAY);
   d.runs = [{ record: runRecord(d, lastRun, lastRun + 47 * SECOND, 'schedule'), finishAt: lastRun + 47 * SECOND }];
   for (const w of workloads) {
     const ids = hibernatedIds(d, w);
@@ -920,11 +922,29 @@ export const lintOf = (config: DiscoveryConfig): LintFinding[] => (config.filter
   : []);
 
 // A discovery run's record: the account-regions with rules, the empty and skipped ones, the counts.
+// An account whose CloudWatch refuses the discovery role (a service control policy), so the demo shows what a run says then:
+// the AWS account with the fewest HTTP candidates that have an idle share, among those with some in two regions at least,
+// and a workload among them. Its shares are kept ones, each holding the time it was read as the store's do (`idleReadAt`),
+// and every run says them unread on each of its regions.
+function keepIdleShares(d: Demo, readAt: number): void {
+  const measured = new Map<string, Candidate[]>();
+  for (const c of d.candidates) {
+    if (c.kind || typeof c.idleHours7d !== 'number' || c.goneAt || cloudOf(c.account) === 'gcp' || c.account === ORG.accountExclusion?.account) continue;
+    measured.set(c.account, [...(measured.get(c.account) ?? []), c]);
+  }
+  const [its] = [...measured.values()].filter((list) => new Set(list.map((c) => c.region)).size > 1 && list.some((c) => c.workloadId))
+    .sort((a, b) => a.length - b.length || a[0]!.account.localeCompare(b[0]!.account));
+  for (const c of its ?? []) c.idleReadAt = iso(readAt);
+}
+const idleDenied = (account: string) => `AccessDenied: User: arn:aws:sts::${account}:assumed-role/DmtDiscoveryRole/dormeto-discovery is not authorized to perform: cloudwatch:GetMetricData with an explicit deny in a service control policy`;
+
 export function runRecord(d: Demo, startedAt: number, finishedAt: number, trigger: 'schedule' | 'manual', by?: string): RunRecord {
   const pairs = new Map<string, number>();
+  const kept = new Map<string, number>(); // the pairs' candidates whose share the run did not read
   for (const c of d.candidates) {
     if (c.goneAt || c.account === ORG.accountExclusion?.account) continue;
     pairs.set(`${c.account} ${c.region}`, (pairs.get(`${c.account} ${c.region}`) ?? 0) + 1);
+    if (!c.kind && c.idleReadAt) kept.set(`${c.account} ${c.region}`, (kept.get(`${c.account} ${c.region}`) ?? 0) + 1);
   }
   const r = random(`run:${startedAt}`);
   const counts: Partial<Record<Status, number>> = {};
@@ -933,7 +953,7 @@ export function runRecord(d: Demo, startedAt: number, finishedAt: number, trigge
     startedAt: iso(startedAt), finishedAt: iso(finishedAt), trigger, ...(by ? { by } : {}), status: 'ok',
     targets: [...[...pairs].map(([key, rules]) => {
       const [account, region] = key.split(' ') as [string, string];
-      return { account, region, status: 'ok' as const, rules, ms: Math.round(r.between(900, 3200)) };
+      return { account, region, status: 'ok' as const, rules, ms: Math.round(r.between(900, 3200)), ...(kept.has(key) ? { problems: [idleUnread(kept.get(key)!, idleDenied(account))] } : {}) };
     }), ...googleTargets(d)],
     emptyPairs: 8,
     skipped: [{ reason: 'excluded account', accounts: 1, pairs: 3 }, { reason: 'no load balancer in the last 3 scans', accounts: 3, pairs: 4 }],

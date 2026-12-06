@@ -18,6 +18,12 @@ CLI script, of the same release).
   candidate's share already had; that text is unchanged, a line a failed batch with the error whole. A run with only
   such problems is still `ok`, and the log lines stay; a refresh after an event says them in the log only, as it does
   the standalone scan's.
+- **Dashboard: the last run's problems, each said once:** the notice under the last run listed a line for every
+  account-region and problem, so one refusal across an organization was as many lines of one sentence. A text several
+  account-regions say is now one line, with their count and the first three named (`1,204 accounts and regions (… and
+  1,201 more): …`); the idle share texts of one error are one text, their candidates summed, and an error that names
+  each target's own account (AWS's names the role's ARN) is one too, said with `<account>` or `<project>` in its
+  place. What a single account-region says reads as before.
 - **A candidate's idle share says when it was read:** `idleReadAt` (an addition to `GET /api/discovery/candidates`, and
   to a workload's row asked with `idle=1` and its view, which show its candidate's share): the time of its region's
   last scan, or, for a share that scan did not read, of the scan that read it. Such a kept share is one the cloud's
