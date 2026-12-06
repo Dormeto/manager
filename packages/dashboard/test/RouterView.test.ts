@@ -559,6 +559,77 @@ describe('a Google Cloud router', () => {
     }
   });
 
+  // Its upgrade (router upgrade design 2026-12-06 §6.3): the API's verdict, read as it is.
+  describe('its upgrade', () => {
+    const NOT_GRANTED = "This router's project has not allowed upgrades from the manager: dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.45.0 --with upgrades";
+    const OWN_IMAGE = 'This router runs your own image: push router 0.45.0 to your registry and run dormeto gcp routers install --project dormeto-dev --region europe-west2 --image <your image>';
+    const HEALTHY = { ...GOOGLE_ROUTER, version: '0.44.0', health: { status: 'ok', problems: [] } };
+    const withVerdict = async (upgrade: Record<string, unknown> | undefined, test: (wrapper: Awaited<ReturnType<typeof mountView>>) => Promise<void> | void, role: 'admin' | 'viewer' = 'admin') => {
+      googleRouter = { ...HEALTHY, ...(upgrade ? { upgrade } : {}) };
+      try {
+        const wrapper = await mountView(GCP, role);
+        await test(wrapper);
+        wrapper.unmount();
+      } finally {
+        googleRouter = GOOGLE_ROUTER;
+      }
+    };
+
+    it('offers Upgrade beside its version when the verdict is possible, and starts the operation an AWS router\'s upgrade starts', async () => {
+      await withVerdict({ possible: true, to: '0.45.0' }, async (wrapper) => {
+        const upgrade = wrapper.find(`.dm-hero button[aria-label="Upgrade ${GCP} to 0.45.0"]`);
+        expect(upgrade.exists()).toBe(true);
+        // The card of commands no longer says the CLI alone upgrades it.
+        const card = wrapper.find('[data-test="gcp-router"]');
+        expect(card.text()).not.toContain('installed, upgraded and uninstalled with the Dormeto CLI');
+        expect(card.find('[data-test="gcp-upgrade"]').text()).toBe('The manager upgrades this router: Upgrade, beside its version.');
+        expect(card.find('[data-test="gcp-uninstall"]').exists()).toBe(true);
+        calls.length = 0;
+        await upgrade.trigger('click');
+        await flushPromises();
+        expect(JSON.parse(String(calls.find((c) => c.path === '/operations')!.init!.body))).toEqual({ type: 'upgrade-router', router: GCP });
+      });
+    });
+
+    it('offers no Upgrade to a viewer', async () => {
+      await withVerdict({ possible: true, to: '0.45.0' }, (wrapper) => {
+        expect(wrapper.find('[aria-label^="Upgrade "]').exists()).toBe(false);
+        expect(wrapper.find('[data-test="gcp-upgrade"]').exists()).toBe(false);
+      }, 'viewer');
+    });
+
+    it('says the API\'s sentence and its command in the card of commands when the upgrade is the CLI\'s, and offers no button', async () => {
+      await withVerdict({ possible: false, reason: 'upgrade-not-granted', text: NOT_GRANTED }, (wrapper) => {
+        expect(wrapper.find('button[aria-label^="Upgrade "]').exists()).toBe(false);
+        const card = wrapper.find('[data-test="gcp-router"]');
+        expect(card.find('[data-test="gcp-upgrade"]').text()).toBe("This router's project has not allowed upgrades from the manager:");
+        expect(card.find('[data-test="gcp-install"]').text()).toBe('dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.45.0 --with upgrades');
+        expect(card.text()).not.toContain('Install, or reinstall');
+        expect(card.find('[data-test="gcp-uninstall"]').text()).toBe('dormeto gcp routers uninstall --project dormeto-dev --region europe-west2');
+        // Beside the version, the same sentence on the hint.
+        expect(wrapper.find('.dm-hero .dm-version__hint').attributes('aria-label')).toBe(`${GCP}: ${NOT_GRANTED}`);
+      });
+      await withVerdict({ possible: false, reason: 'own-image', text: OWN_IMAGE }, (wrapper) => {
+        const card = wrapper.find('[data-test="gcp-router"]');
+        expect(card.find('[data-test="gcp-upgrade"]').text()).toBe('This router runs your own image: push router 0.45.0 to your registry and run');
+        expect(card.find('[data-test="gcp-install"]').text()).toBe('dormeto gcp routers install --project dormeto-dev --region europe-west2 --image <your image>');
+      });
+    });
+
+    it('keeps the card as it was for a router up to date and for one that did not answer', async () => {
+      for (const verdict of [{ possible: false, reason: 'up-to-date' }, undefined]) {
+        await withVerdict(verdict, (wrapper) => {
+          const card = wrapper.find('[data-test="gcp-router"]');
+          expect(card.find('[data-test="gcp-upgrade"]').exists()).toBe(false);
+          expect(card.text()).toContain('A Google Cloud router is installed, upgraded and uninstalled with the Dormeto CLI');
+          expect(card.text()).toContain('Install, or reinstall');
+          expect(card.find('[data-test="gcp-install"]').text()).toBe('dormeto gcp routers install --project dormeto-dev --region europe-west2');
+          expect(wrapper.find('.dm-hero .dm-version').element.children).toHaveLength(1);
+        });
+      }
+    });
+  });
+
   it('says it inherits the organization\'s hibernate the manager pushed to it (its managerSettings.url is always null)', async () => {
     googleDetails = { settings: { hibernate: null, by: null, at: null }, managerSettings: { url: null, hibernate: false, readAt: minutesAgo(3), error: null } };
     try {

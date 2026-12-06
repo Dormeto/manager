@@ -1,20 +1,26 @@
 <script setup lang="ts">
 // A router's version: an upgrade running (open it), an upgrade offered (administrators, routers the manager installed), or
-// one available through its Terraform; its build below.
+// one available through its Terraform; its build below. A Google Cloud router's is the API's verdict: the same upgrade when
+// it is possible, else its sentence, which ends with the CLI's command.
+import { computed } from 'vue';
 import { mdiArrowUpBold, mdiArrowUpBoldCircleOutline } from '@mdi/js';
-import { terraformUpgradeHelp, upgradeHelp, upgradingHelp } from '../router-actions';
+import { cliUpgradeHint, googleUpgradeTo, terraformUpgradeHelp, upgradeHelp, upgradeTarget, upgradingHelp } from '../router-actions';
+import { rowCloud } from '../format';
 import { useSession } from '../stores/session';
 import type { RouterInfo } from '../types';
 
-defineProps<{ router: RouterInfo; available: string | null }>();
+const props = defineProps<{ router: RouterInfo; available: string | null }>();
 const emit = defineEmits<{ upgrade: [] }>();
 const session = useSession();
+const cloud = computed(() => rowCloud(props.router));
+const googleTo = computed(() => googleUpgradeTo(props.router));
+const cliText = computed(() => cliUpgradeHint(props.router));
 </script>
 
 <template>
   <div v-if="router.version" class="dm-version">
     <span class="dm-version__number">{{ router.version }}</span>
-    <v-tooltip v-if="router.operation?.type === 'upgrade-router'" location="top" max-width="380" :text="upgradingHelp(router.name, available)">
+    <v-tooltip v-if="router.operation?.type === 'upgrade-router'" location="top" max-width="380" :text="upgradingHelp(router.name, upgradeTarget(router, available), cloud)">
       <template #activator="{ props }">
         <router-link v-bind="props" :to="{ path: '/operations', query: { id: router.operation.id } }" class="upgrading"
           :aria-label="`Upgrading ${router.name}: follow it in Operations`">
@@ -23,8 +29,24 @@ const session = useSession();
         </router-link>
       </template>
     </v-tooltip>
+    <template v-else-if="googleTo">
+      <template v-if="session.isAdmin">
+        <v-tooltip location="top" max-width="380" :text="upgradeHelp(router.name, router.version, googleTo, cloud)">
+          <template #activator="{ props: tip }">
+            <v-btn v-bind="tip" :icon="mdiArrowUpBoldCircleOutline" variant="text" size="small" density="comfortable" color="secondary" class="dm-version__upgrade"
+              :aria-label="`Upgrade ${router.name} to ${googleTo}`" @click="emit('upgrade')" />
+          </template>
+        </v-tooltip>
+        <span class="dm-version__next" aria-hidden="true">{{ googleTo }}</span>
+      </template>
+    </template>
+    <v-tooltip v-else-if="cliText" location="top" max-width="380" :text="cliText">
+      <template #activator="{ props: tip }">
+        <v-icon v-bind="tip" :icon="mdiArrowUpBoldCircleOutline" size="small" class="dm-version__hint" tabindex="0" :aria-label="`${router.name}: ${cliText}`" />
+      </template>
+    </v-tooltip>
     <template v-else-if="session.isAdmin && router.source === 'manager' && available && router.version !== available">
-      <v-tooltip location="top" max-width="380" :text="upgradeHelp(router.name, router.version, available)">
+      <v-tooltip location="top" max-width="380" :text="upgradeHelp(router.name, router.version, available, cloud)">
         <template #activator="{ props }">
           <v-btn v-bind="props" :icon="mdiArrowUpBoldCircleOutline" variant="text" size="small" density="comfortable" color="secondary" class="dm-version__upgrade"
             :aria-label="`Upgrade ${router.name} to ${available}`" @click="emit('upgrade')" />

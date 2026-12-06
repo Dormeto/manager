@@ -331,8 +331,14 @@ export interface RouterInfo {
   paused?: number;
   lastActivityAt?: string | null;
   operation?: { id: string; type: RouterOperationType }; // the install, upgrade or uninstall running on it
+  upgrade?: RouterUpgrade; // a Google Cloud router's, absent when it did not answer
   summary?: string; // the description's first line (manager 0.19.0), when it has one
 }
+
+// Whether the manager upgrades a Google Cloud router, as the API decided it (the fleet's googleUpgrade): to which version, or
+// why not (no-release, up-to-date, too-old, own-image, upgrade-not-granted, access-change) with a sentence that ends with the
+// CLI's command (none for a router up to date); `last` is the router's last upgrade. The dashboard reads it, and decides nothing.
+export interface RouterUpgrade { possible: boolean; to?: string; reason?: string; text?: string; last?: unknown }
 
 export type RouterOperationType = 'install-router' | 'upgrade-router' | 'uninstall-router';
 
@@ -351,6 +357,7 @@ export interface RouterDetails {
   cloud?: Cloud;
   account?: string;
   clusters?: ClusterCheck[];
+  upgrade?: RouterUpgrade; // a Google Cloud router's
   router: { name: string; version: string; build: string };
   configuration: {
     checkSchedule: Configured<string | null>;

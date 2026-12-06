@@ -1,7 +1,24 @@
 // The Routers view's actions, explained in their tooltips: what each does, and whether it asks first.
-export const upgradeHelp = (router: string, from: string, to: string) =>
-  `Upgrade ${router} from ${from} to ${to}: Dormeto updates its functions, roles and settings in place by AWS API calls, through `
-  + 'the command role; its workloads keep their state, settings and pauses. Starts at once when clicked, as an operation followed in Operations.';
+import type { Cloud } from '@dormeto/fleet/clouds';
+import { cloudWords } from './cloud-words';
+
+// A router's upgrade from the manager, in its cloud's words (cloud-words.ts).
+export const upgradeHelp = (router: string, from: string, to: string, cloud: Cloud = 'aws') =>
+  `Upgrade ${router} from ${from} to ${to}: ${cloudWords(cloud).upgrade}; its workloads keep their state, settings and pauses. `
+  + 'Starts at once when clicked, as an operation followed in Operations.';
+
+// A Google Cloud router's upgrade (router upgrade design 2026-12-06 §6.3): the API's verdict says whether the manager does it
+// and to which version, or the sentence that ends with the CLI's command; nothing is decided here.
+type Upgradable = { upgrade?: { possible: boolean; to?: string; reason?: string; text?: string } };
+// The version the manager upgrades it to; null when it does not.
+export const googleUpgradeTo = (router: Upgradable): string | null => (router.upgrade?.possible && router.upgrade.to) || null;
+// The sentence of an upgrade that is the CLI's; null for a router up to date, and for one the manager upgrades.
+export const cliUpgradeText = (router: Upgradable): string | null => (router.upgrade && !router.upgrade.possible && router.upgrade.text) || null;
+// The same beside a version, where an upgrade is offered: not for a release that names no Google Cloud image (`no-release`),
+// which says its sentence of a router up to date too.
+export const cliUpgradeHint = (router: Upgradable): string | null => (router.upgrade?.reason === 'no-release' ? null : cliUpgradeText(router));
+// The version an upgrade started from the dashboard goes to: the verdict's for a Google Cloud router, else the manager's.
+export const upgradeTarget = (router: Upgradable, available: string | null): string | null => googleUpgradeTo(router) ?? available;
 
 export const terraformUpgradeHelp = (router: string, from: string, to: string) =>
   `${to} is available; ${router} runs ${from}. ${router} is written in Terraform, so the manager never changes it: apply its Terraform `
@@ -13,8 +30,8 @@ export const terraformHelp = (router: string) =>
 
 export const terraformSettingHelp = "Set in this router's Terraform: change it there and apply.";
 
-export const upgradingHelp = (router: string, to: string | null) =>
-  `Upgrading ${router}${to ? ` to ${to}` : ''}: Dormeto updates its functions, roles and settings in place; its workloads keep their state. `
+export const upgradingHelp = (router: string, to: string | null, cloud: Cloud = 'aws') =>
+  `Upgrading ${router}${to ? ` to ${to}` : ''}: ${cloudWords(cloud).upgrading}; its workloads keep their state. `
   + 'Open its steps in Operations.';
 
 export const uninstallHelp = (router: string) =>

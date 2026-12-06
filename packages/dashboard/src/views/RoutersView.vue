@@ -10,7 +10,7 @@ import CloudMark from '../components/CloudMark.vue';
 import { healthColor, healthText, pausesText, workloadsCount, workloadsText } from '../pause';
 import { useNow } from '../now';
 import { useSession } from '../stores/session';
-import { pauseHelp, resumeHelp, uninstallHelp } from '../router-actions';
+import { cliUpgradeHint, googleUpgradeTo, pauseHelp, resumeHelp, uninstallHelp, upgradeTarget } from '../router-actions';
 import { useRouterOperations } from '../router-operations';
 import type { DmAction, DmHeader } from '../table';
 import type { Notice } from '../components/NoticeAlert.vue';
@@ -75,12 +75,14 @@ const headers: DmHeader<RouterInfo>[] = [
   { title: 'Pause', key: 'pauses', sortable: false, text: (r) => pausesText(r.pauses) },
 ];
 const routerName = (r: RouterInfo) => r.name;
-// The version and build, and the upgrade its cell offers (a router the manager installed) or hints at (one in Terraform).
+// The version and build, and the upgrade its cell offers (a router the manager installed, a Google Cloud router whose verdict
+// allows it) or hints at (one in Terraform, a Google Cloud router the CLI upgrades).
 function versionText(r: RouterInfo): string {
   if (!r.version) return '';
-  const upgrade = available.value && r.version !== available.value && !r.operation
+  const google = r.operation ? '' : googleUpgradeTo(r) ? ` · ${googleUpgradeTo(r)} available` : cliUpgradeHint(r) ? ' · upgraded with the CLI' : null;
+  const upgrade = google ?? (available.value && r.version !== available.value && !r.operation
     ? r.source === 'manager' ? ` · ${available.value} available` : r.source === 'terraform' ? ` · ${available.value} available through its Terraform` : ''
-    : '';
+    : '');
   return `${r.version}${r.build ? ` (build ${r.build})` : ''}${upgrade}`;
 }
 
@@ -145,7 +147,7 @@ const tone = (r: RouterInfo) => (r.error ? 'error' : r.health ? healthColor(r.he
         </div>
       </template>
       <template #[`item.version`]="{ item }">
-        <RouterVersion :router="item" :available="available" @upgrade="start({ type: 'upgrade-router', router: item.name }, `Upgrade of ${item.name} to ${available}`)" />
+        <RouterVersion :router="item" :available="available" @upgrade="start({ type: 'upgrade-router', router: item.name }, `Upgrade of ${item.name} to ${upgradeTarget(item, available)}`)" />
       </template>
       <!-- The health's icon, a bell beside it for an open alert: the problems, the error and the rest in their tooltips. -->
       <template #[`item.health`]="{ item }"><HealthMark :router="item" :alarm="alarmOf(item)" /></template>

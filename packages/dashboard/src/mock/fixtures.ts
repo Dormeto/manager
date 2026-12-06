@@ -9,6 +9,14 @@ export type KubernetesCandidate = NonNullable<NonNullable<Candidate['backend']>[
 // The router version the manager carries (an upgrade is offered below it), and the one before.
 export const AVAILABLE = { version: '0.37.0', build: '7c1e0b93a4f2' };
 export const PREVIOUS = { version: '0.31.0', build: 'b81e04d6a5c2' };
+// The demo's Google Cloud routers run later versions than its AWS ones: the release the manager upgrades them to, as its
+// pin names it (the fleet's google-router.json in a real manager): the image's digest in each multi-region, the access digest.
+export const GOOGLE_AVAILABLE = { version: '0.45.0', build: 'e7f8a9b0c1d2' };
+export const GOOGLE_PIN = {
+  version: GOOGLE_AVAILABLE.version,
+  digests: { europe: `sha256:${'a1'.repeat(32)}`, us: `sha256:${'b2'.repeat(32)}`, asia: `sha256:${'c3'.repeat(32)}` },
+  access: '5d0c3a9e41b7',
+};
 
 export interface AccountSpec { id: string; name: string; ou: string; command: boolean }
 

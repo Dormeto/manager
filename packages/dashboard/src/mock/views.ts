@@ -14,7 +14,7 @@ import { isStandaloneDemo, standaloneActivity, standaloneRow, standaloneStatus }
 import { ACCOUNTS, ORG } from './org';
 import { historyView, replayWindows, timeIn, type Burst } from './history';
 import {
-  activeExclusions, ecsCluster, fail, hasHibernation, hibernationOf, lastRequest, managerReadAt, operationStatus, pausesOf, routerIn, type Demo, type DemoOperation, type DemoRouter, type DemoWorkload,
+  activeExclusions, ecsCluster, fail, googleVerdict, hasHibernation, hibernationOf, lastRequest, managerReadAt, operationStatus, pausesOf, routerIn, type Demo, type DemoOperation, type DemoRouter, type DemoWorkload,
   knowsRecurrences, routerSettingsView,
 } from './state';
 import { DAY, HOUR, MINUTE, SECOND, day, hash, hex, iso, lastCheck, round } from './util';
@@ -61,6 +61,7 @@ export function routerRow(d: Demo, r: DemoRouter, now: number): RouterInfo {
     health: { status: health.status, problems: health.problems }, pauses: r.pauses, workloadStates: byState(list), paused: pausedCount(r, list),
     lastActivityAt: lastActivity(list), reporting: r.reporting, ...(r.description ? { summary: summaryOf(r.description.text) } : {}), checkedAt: iso(lastCheck(now) + 4 * SECOND),
     ...(running ? { operation: { id: running.id, type: running.type as 'install-router' | 'upgrade-router' | 'uninstall-router' } } : {}),
+    ...(r.cloud === 'gcp' ? { upgrade: googleVerdict(r) } : {}),
   };
 }
 
@@ -89,6 +90,7 @@ export function routerDetails(d: Demo, r: DemoRouter, now: number): RouterDetail
   const source = r.source;
   return {
     name: r.name, cloud: r.cloud, region: r.region, account: r.account, ...(r.clusters.length ? { clusters: r.clusters } : {}),
+    ...(r.cloud === 'gcp' ? { upgrade: googleVerdict(r) } : {}),
     router: { name: r.name, version: r.version, build: r.build },
     configuration: {
       checkSchedule: { value: CHECK_SCHEDULE, source },

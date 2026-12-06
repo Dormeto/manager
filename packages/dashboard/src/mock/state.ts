@@ -10,9 +10,9 @@ import type { Me } from '../stores/session';
 import type { Favicon, StoredPage } from '../waiting-page';
 import type { ClusterCheck, DescriptionInfo, Exclusion, HistoryEntry, OperationType, Pause, Rule, SavingsSettings, Settings, StoppedItem } from '../types';
 import {
-  AVAILABLE, EC2_PRICES, PREVIOUS, FARGATE_PRICES, RDS_PRICES, TIME_ZONES, type BackendSpec, type CandidateSpec, type RouterSpec, type State, type WorkloadSpec,
+  AVAILABLE, EC2_PRICES, GOOGLE_PIN, PREVIOUS, FARGATE_PRICES, RDS_PRICES, TIME_ZONES, type BackendSpec, type CandidateSpec, type RouterSpec, type State, type WorkloadSpec,
 } from './fixtures';
-import { cloudOf } from '@dormeto/fleet/clouds';
+import { cloudOf, googleUpgrade, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict } from '@dormeto/fleet/clouds';
 import { ACCOUNTS, ME, ORG, accountName } from './org';
 import { bursts, checkAfter, entriesOf, sessions, wakeCause, type Burst } from './history';
 import { DAY, HOUR, MINUTE, SECOND, hash, hex, iso, random, uuid } from './util';
@@ -56,7 +56,15 @@ export interface DemoRouter {
   defaults?: Defaults; // its workloads' defaults (router 0.37.0: settings at scale)
   description: DescriptionInfo | null; // Markdown, by people (manager 0.19.0)
   page: StoredWaitingPage | null; // its waiting page (router 0.35.0)
+  // A Google Cloud router's answer about its upgrade (its `router` action's `upgrade`): whether its install allows upgrades,
+  // whose image it runs, its image's access digest. The verdict is made of it (googleVerdict).
+  upgrade?: GoogleUpgradeAnswer;
 }
+
+// Whether the manager upgrades a Google Cloud router, as the API says it: the fleet's verdict, from the router's answer and the
+// demo's pin.
+export const googleVerdict = (r: DemoRouter): GoogleUpgradeVerdict =>
+  googleUpgrade(r.upgrade ?? null, { project: r.account, region: r.region, version: r.version }, GOOGLE_PIN, GOOGLE_PIN.version);
 
 // What a Google Cloud workload's row holds instead of an AWS target group, as the router's row has it: its backend services and
 // URL map by name, and its load balancer's kind (absent for a global one).
@@ -156,6 +164,8 @@ const PLANS: Record<WorkflowType, string[]> = {
 
 // Google Cloud's (packages/operations engine PLANS): the router's actions and the tag binding take the place of AWS's installation steps.
 const GOOGLE_PLANS: Partial<Record<WorkflowType, string[]>> = {
+  // The router upgrades itself: the manager sends its `upgrade` action and follows it.
+  'upgrade-router': ['find router', 'lock router', 'upgrade', 'verify router'],
   onboard: ['find router', 'slot', 'lock load balancer', 'preview', 'tag', 'onboard', 'verify', 'candidate'],
   offboard: ['locate', 'slot', 'lock load balancer', 'pause', 'wait awake', 'offboard', 'untag', 'candidate'],
 };
@@ -743,7 +753,8 @@ function addGoogleStandalone(d: Demo, now: number): void {
       name: GOOGLE_STANDALONE_ROUTER, account: GOOGLE_PROJECT, region: 'europe-west1', source: 'manager', version: '0.42.0', build: 'c4d5e6f7a8b9', installedDays: 3, metrics: null,
       concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
     }, now),
-    cloud: 'gcp', source: 'cli', readsManager: true,
+    // Installed --with upgrades, on Dormeto's image of the access the release has: the manager upgrades it.
+    cloud: 'gcp', source: 'cli', readsManager: true, upgrade: { allowed: true, image: 'dormeto', access: GOOGLE_PIN.access },
   };
   d.routers.push(router);
   for (const spec of GOOGLE_STANDALONE_WORKLOADS) {
@@ -811,8 +822,17 @@ function addGoogleCloud(d: Demo, now: number): void {
       name: `dmtr-${GOOGLE_PROJECT}-${GOOGLE_REGION}`, account: GOOGLE_PROJECT, region: GOOGLE_REGION, source: 'manager', version: '0.40.0', build: 'b1c2d3e4f5a6', installedDays: 12, metrics: null,
       concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
     }, now),
-    // The manager pushes the organization's level to it (it reads no URL); its IP lists are its own (views.ts).
-    cloud: 'gcp', source: 'cli', readsManager: true,
+    // The manager pushes the organization's level to it (it reads no URL); its IP lists are its own (views.ts). Installed
+    // without --with upgrades: the CLI upgrades it.
+    cloud: 'gcp', source: 'cli', readsManager: true, upgrade: { allowed: false, image: 'dormeto', access: GOOGLE_PIN.access },
+  };
+  // A third router of the project, with no workload yet, on the customer's own image: the CLI upgrades it too.
+  const own: DemoRouter = {
+    ...makeRouter({
+      name: `dmtr-${GOOGLE_PROJECT}-us-central1`, account: GOOGLE_PROJECT, region: 'us-central1', source: 'manager', version: '0.44.0', build: 'd5e6f7a8b9c0', installedDays: 6, metrics: null,
+      concurrency: { limit: 0, needed: 0, worstCase: 0 }, peak: 1,
+    }, now),
+    cloud: 'gcp', source: 'cli', readsManager: true, upgrade: { allowed: true, image: 'own', access: GOOGLE_PIN.access },
   };
   const google = (name: string): GoogleWorkload => ({ backendService: name, wakerBackendService: `${name}-waker`, urlMap: GOOGLE_MAP, lb: { kind: 'regional', region: GOOGLE_REGION } });
   const specs: { id: string; name: string; spec: WorkloadSpec; tags?: Record<string, string> }[] = [
@@ -838,7 +858,7 @@ function addGoogleCloud(d: Demo, now: number): void {
     });
     d.workloads.push(w);
   }
-  d.routers.push(router);
+  d.routers.push(router, own);
   addGoogleCandidates(d, now);
 }
 

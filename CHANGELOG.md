@@ -13,9 +13,9 @@ CLI script, of the same release).
   updates its waker, then its controller, to Dormeto's public image of a newer release, by the digest Dormeto's
   registry gives that release, and writes the install record. A revision that does not start is rolled back. It refuses a release whose install differs (new permissions, grants or resources), a
   router on its own image, and a router not installed `--with upgrades`: those stay with the CLI. Off by default; the
-  manager gains no permission in the project. Not yet offered by the dashboard.
-- **The manager upgrades a Google Cloud router that allows it (API and operations; the dashboard and the CLI's command
-  come next):** a release names the router's image beside its version (`packages/fleet/src/google-router.json`: the
+  manager gains no permission in the project.
+- **The manager upgrades a Google Cloud router that allows it (API, operations and dashboard; the CLI's command comes
+  next):** a release names the router's image beside its version (`packages/fleet/src/google-router.json`: the
   three multi-regions' digests and the access digest, written by the release). Each Google Cloud router in
   `GET /api/routers`, in a router's details and in the Overview's router rows has `upgrade`:
   `{ possible: true, to }`, or `{ possible: false, reason, text }` with the reason (`no-release`, `up-to-date`,
@@ -28,6 +28,14 @@ CLI script, of the same release).
   it sends the router's `upgrade` action with the release's digests, reads the router's upgrade every 10 s for up to
   12 minutes with the router's step as its detail, ends as the router's upgrade does, and records the version so the
   views show it before the router's next report. An AWS router's upgrade is unchanged.
+- **The dashboard upgrades a Google Cloud router, or says why not:** Routers and a router's page read the API's
+  `upgrade` and decide nothing. When it is possible, administrators have the Upgrade button AWS routers have, beside
+  the version, to the version the API names; it starts the same operation, followed in Operations with its four
+  steps. Otherwise the API's sentence is on a mark beside the version, and the router's card of commands shows it with
+  its `dormeto gcp routers install` command in place of the install command. A router up to date, a release that names
+  no Google Cloud image and a router that did not answer show the version as before (such a release's sentence is in
+  the card). The demo mode has a third Google Cloud router and the three cases: one upgraded from the dashboard, one
+  not installed `--with upgrades`, one on its own image.
 
 ## 0.27.0 — 2026-12-06
 

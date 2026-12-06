@@ -56,6 +56,9 @@ export interface CloudWords {
   target: string;
   loadBalancer: string;
   loadBalancerScope: string;
+  // What a router's upgrade from the manager does, in its button's tooltip, and while it runs.
+  upgrade: string;
+  upgrading: string;
   // The kinds of backends: their names, what Dormeto does with them, their services. Google Cloud's name only its own kinds:
   // the others are AWS's (format.ts).
   backendLabels: ByKind;
@@ -115,6 +118,8 @@ const AWS: CloudWords = {
   target: 'target group',
   loadBalancer: 'load balancer',
   loadBalancerScope: 'every rule on it',
+  upgrade: 'Dormeto updates its functions, roles and settings in place by AWS API calls, through the command role',
+  upgrading: 'Dormeto updates its functions, roles and settings in place',
   backendLabels: { instance: 'EC2 instance', asg: 'Auto Scaling group', ecs: 'ECS service', k8s: 'Kubernetes workload', 'rds-instance': 'RDS instance', 'rds-cluster': 'Aurora cluster' },
   backendHelp: {
     instance: 'started and stopped by Dormeto',
@@ -206,6 +211,8 @@ const GOOGLE_CLOUD: CloudWords = {
   target: 'backend service',
   loadBalancer: 'URL map',
   loadBalancerScope: 'every backend service it names',
+  upgrade: "the router updates its waker, then its controller, to Dormeto's image of that version, and puts back a revision that does not start",
+  upgrading: 'the router updates its waker, then its controller',
   backendLabels: { instance: 'Compute Engine VM', asg: 'Managed instance group', k8s: 'Kubernetes workload', 'cloudsql-instance': 'Cloud SQL instance' },
   backendHelp: {
     k8s: 'a Deployment or StatefulSet on Google Kubernetes Engine, scaled to zero replicas when it naps, back to its replicas when it wakes',

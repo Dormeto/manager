@@ -223,6 +223,26 @@ describe('Operations view', () => {
     wrapper.unmount();
   });
 
+  // A Google Cloud router's upgrade (router upgrade design 2026-12-06 §6.2): its own four steps, the router's step as the detail.
+  it('shows a Google Cloud router\'s upgrade: the project and region in its title, the step upgrade with the router\'s own step under it', async () => {
+    operations = [{
+      id: 'op-g', type: 'upgrade-router', target: { account: 'dormeto-dev', region: 'europe-west2' }, input: { account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0' },
+      status: 'running', cursor: 2, by: 'ops@example.com', createdAt: '2026-12-06T07:00:00.000Z', updatedAt: '2026-12-06T07:01:00.000Z',
+      steps: [{ name: 'find router', status: 'done', detail: 'dmtr-dormeto-dev-europe-west2 0.44.0' }, { name: 'lock router', status: 'done' },
+        { name: 'upgrade', status: 'running', detail: 'controller', attempts: 4 }, { name: 'verify router', status: 'pending' }],
+    }];
+    const wrapper = await mountView();
+    const row = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('op-g'))!;
+    expect(row.text()).toContain('Upgrade the router of dormeto-dev/europe-west2');
+    expect(row.text()).toContain('upgrade: controller');
+    await toggle(wrapper, 'op-g');
+    const steps = stepsOf(wrapper, 'op-g').findAll('.dm-step');
+    expect(steps.map((s) => s.find('.dm-step__line').text().replace(/\s+/g, ' '))).toEqual(['find router', 'lock router', 'upgrade (4 attempts)', 'verify router']);
+    expect(steps.map((s) => s.find('[data-test="status-mark"]').attributes('aria-label'))).toEqual(['done', 'done', 'running', 'pending']);
+    expect(steps[2]!.find('.dm-step__detail').text()).toBe('controller');
+    wrapper.unmount();
+  });
+
   it('keeps an open row open when the list refreshes', async () => {
     operations = [running, failed];
     const wrapper = await mountView();

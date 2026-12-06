@@ -9,7 +9,7 @@ import { relative, rowCloud } from '../format';
 import { healthColor, healthIcon, healthMark, pauseLine, workloadsCount } from '../pause';
 import { useNow } from '../now';
 import { useSession } from '../stores/session';
-import { terraformHelp } from '../router-actions';
+import { terraformHelp, upgradeTarget } from '../router-actions';
 import { useRouterOperations } from '../router-operations';
 import type { Notice } from '../components/NoticeAlert.vue';
 import CloudMark from '../components/CloudMark.vue';
@@ -141,7 +141,7 @@ const healthTone = computed(() => (router.value?.error ? 'error' : router.value?
           <div class="dm-hero__facts">
             <div class="dm-fact">
               <div class="dm-fact__label">Version</div>
-              <RouterVersion :router="router" :available="available" @upgrade="operation({ type: 'upgrade-router', router: router.name }, `Upgrade of ${router.name} to ${available}`, router)" />
+              <RouterVersion :router="router" :available="available" @upgrade="operation({ type: 'upgrade-router', router: router.name }, `Upgrade of ${router.name} to ${upgradeTarget(router, available)}`, router)" />
               <div v-if="!router.version" class="dm-fact__value">—</div>
             </div>
             <div class="dm-fact">

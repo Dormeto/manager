@@ -1,11 +1,14 @@
 <script setup lang="ts">
 // A Google Cloud router's commands: the manager installs, upgrades and uninstalls AWS routers, but a Google Cloud router is
 // installed by the CLI, which checks and changes the project's IAM policy itself. So no button here: the commands, and the
-// router's controller in the console.
+// router's controller in the console. Its upgrade is the API's verdict (router upgrade design 2026-12-06 §6.3): the manager's
+// (the button is beside the version) or the CLI's, with the verdict's sentence and its command in place of the install command.
 import { computed } from 'vue';
 import { mdiConsoleLine, mdiOpenInNew } from '@mdi/js';
-import { controllerConsoleUrl, installCommand, uninstallCommand } from '../google';
+import { controllerConsoleUrl, installCommand, sentenceAndCommand, uninstallCommand } from '../google';
 import { atLeast } from '../format';
+import { cliUpgradeText, googleUpgradeTo } from '../router-actions';
+import { useSession } from '../stores/session';
 import type { RouterInfo } from '../types';
 
 // pinned: the router version this manager pins; the install command carries it while the router is behind: its version below
@@ -14,6 +17,13 @@ const props = defineProps<{ router: RouterInfo; pinned: string | null }>();
 const project = computed(() => props.router.account ?? '');
 const behind = computed(() => Boolean(props.pinned && (props.router.refusal === 'router_too_old' || (props.router.version && !atLeast(props.router.version, props.pinned)))));
 const install = computed(() => installCommand(project.value, props.router.region, behind.value ? props.pinned : null));
+const session = useSession();
+// The manager upgrades it (administrators have the button), or the CLI does, as the verdict's sentence says.
+const fromManager = computed(() => session.isAdmin && googleUpgradeTo(props.router) !== null);
+const cli = computed(() => {
+  const text = cliUpgradeText(props.router);
+  return text ? sentenceAndCommand(text) : null;
+});
 </script>
 
 <template>
@@ -21,11 +31,18 @@ const install = computed(() => installCommand(project.value, props.router.region
     <v-card-item>
       <template #prepend><v-avatar color="primary" variant="tonal" rounded="lg" size="34"><v-icon :icon="mdiConsoleLine" size="19" /></v-avatar></template>
       <v-card-title>Install and uninstall</v-card-title>
-      <v-card-subtitle class="text-wrap">A Google Cloud router is installed, upgraded and uninstalled with the Dormeto CLI, in a terminal signed in to the project.</v-card-subtitle>
+      <v-card-subtitle class="text-wrap">A Google Cloud router is {{ fromManager ? 'installed and uninstalled' : 'installed, upgraded and uninstalled' }} with the Dormeto CLI, in a terminal signed in to the project.</v-card-subtitle>
     </v-card-item>
     <v-card-text class="pt-2 text-body-medium">
-      <div class="mb-1">{{ behind ? `Upgrade to ${pinned}` : 'Install, or reinstall' }}</div>
-      <code data-test="gcp-install" class="dm-cmd">{{ install }}</code>
+      <div v-if="fromManager" data-test="gcp-upgrade" class="mb-3">The manager upgrades this router: Upgrade, beside its version.</div>
+      <template v-if="cli">
+        <div data-test="gcp-upgrade" class="mb-1">{{ cli.sentence }}</div>
+        <code v-if="cli.command" data-test="gcp-install" class="dm-cmd">{{ cli.command }}</code>
+      </template>
+      <template v-else>
+        <div class="mb-1">{{ behind ? `Upgrade to ${pinned}` : 'Install, or reinstall' }}</div>
+        <code data-test="gcp-install" class="dm-cmd">{{ install }}</code>
+      </template>
       <div class="mt-3 mb-1">Uninstall (after offboarding its workloads)</div>
       <code data-test="gcp-uninstall" class="dm-cmd">{{ uninstallCommand(project, router.region) }}</code>
       <div class="mt-3">

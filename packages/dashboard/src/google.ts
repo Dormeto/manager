@@ -56,6 +56,12 @@ export const controllerConsoleUrl = (project: string, region: string): string =>
 // Routers are installed, upgraded and uninstalled by the CLI, which changes the project's IAM policy through its own checks.
 // The install command is the API's: the version named is the pinned one, never below the router minimum.
 export { installCommand } from '@dormeto/fleet/clouds';
+// A sentence of the API that ends with the CLI's command (a router's upgrade verdict): the words before it, and the command
+// shown apart, to be copied. Words that name no command stay whole.
+export function sentenceAndCommand(text: string): { sentence: string; command: string | null } {
+  const at = text.indexOf('dormeto gcp ');
+  return at < 0 ? { sentence: text, command: null } : { sentence: text.slice(0, at).trimEnd(), command: text.slice(at) };
+}
 export const uninstallCommand = (project: string, region: string): string => `dormeto gcp routers uninstall --project ${project} --region ${region}`;
 
 const LB_KINDS: Record<string, string> = {

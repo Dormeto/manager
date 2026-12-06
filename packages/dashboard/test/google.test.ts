@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { GOOGLE_ROUTER_MINIMUM } from '@dormeto/fleet/clouds';
-import { backendConsoleUrl, googleRouterTooOld, controllerConsoleUrl, googleResourcePath, installCommand, resourceName, uninstallCommand, urlMapConsoleUrl } from '../src/google';
+import { GOOGLE_ROUTER_MINIMUM, googleUpgradeText } from '@dormeto/fleet/clouds';
+import { backendConsoleUrl, googleRouterTooOld, controllerConsoleUrl, googleResourcePath, installCommand, resourceName, sentenceAndCommand, uninstallCommand, urlMapConsoleUrl } from '../src/google';
 
 describe('Google Cloud console links and commands', () => {
   it('links a VM, a managed group and a Cloud SQL instance from their resource paths, with the project', () => {
@@ -68,5 +68,20 @@ describe('a Google Cloud router too old', () => {
     expect(googleRouterTooOld({ version: null })).toBe(false);
     expect(googleRouterTooOld({ version: null, refusal: 'router_too_old' })).toBe(true);
     expect(googleRouterTooOld({ version: `${major}.${minor}.${patch + 1}`, refusal: 'router_unknown' })).toBe(false);
+  });
+
+  // The API's sentences (the fleet's googleUpgradeText) end with their command: the dashboard shows it apart, to be copied.
+  it('reads the command a verdict\'s sentence ends with, for every reason that has a sentence', () => {
+    for (const reason of ['no-release', 'too-old', 'own-image', 'upgrade-not-granted', 'access-change']) {
+      const text = googleUpgradeText(reason, 'dormeto-dev', 'europe-west2', '0.45.0')!;
+      const { sentence, command } = sentenceAndCommand(text);
+      expect(command, reason).toMatch(/^dormeto gcp routers install --project dormeto-dev --region europe-west2 /);
+      expect(sentence, reason).not.toContain('dormeto gcp');
+      expect(`${sentence} ${command}`, reason).toBe(text);
+    }
+    expect(sentenceAndCommand("This router's project has not allowed upgrades from the manager: dormeto gcp routers install --project p --region r --version 0.45.0 --with upgrades"))
+      .toEqual({ sentence: "This router's project has not allowed upgrades from the manager:", command: 'dormeto gcp routers install --project p --region r --version 0.45.0 --with upgrades' });
+    // Words with no command stay whole.
+    expect(sentenceAndCommand('Upgraded elsewhere.')).toEqual({ sentence: 'Upgraded elsewhere.', command: null });
   });
 });

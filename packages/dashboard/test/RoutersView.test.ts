@@ -26,6 +26,10 @@ const DRIFT = '5 drift repairs in 24 hours: infrastructure as code changed what 
 const ALARM_SINCE = new Date(Date.now() - 3 * 3_600_000).toISOString();
 // The server's side: the upgrade running on dmtr-dev-eu-west-3 (named by /routers while it runs) and how it ended.
 let withGoogle = false;
+// The Google Cloud router's upgrade verdict, as the API answers it (undefined: the router did not answer, the field absent).
+let googleVerdict: Record<string, unknown> | undefined;
+const GOOGLE = 'dmtr-dormeto-dev-europe-west2';
+const NOT_GRANTED = "This router's project has not allowed upgrades from the manager: dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.45.0 --with upgrades";
 // A router older than 0.16: no health report.
 let withOld = false;
 const server: { running: string | null; ended: { status: string; error?: string } } = { running: null, ended: { status: 'succeeded' } };
@@ -69,7 +73,7 @@ vi.mock('../src/api', () => ({
         { name: 'dmt-dev', region: 'eu-west-1', account: '111122223333', source: 'terraform', version: '0.22.6', build: 'fc69a52b9b43', workloads: 5, workloadStates: { ASLEEP: 5 }, paused: 2, health: { status: 'ok', problems: [] } },
         // Known by its count only (no state counts), with a workload paused; it does not report.
         ...(withOld ? [{ name: 'dmtr-old-eu-west-2', region: 'eu-west-2', account: '111122223333', source: 'manager', version: '0.15.2', build: '0a1b2c3d4e5f', workloads: 3, paused: 1, reporting: false }] : []),
-        ...(withGoogle ? [{ name: 'dmtr-dormeto-dev-europe-west2', cloud: 'gcp', region: 'europe-west2', account: 'dormeto-dev', source: 'cli', version: '0.40.0', build: 'b1c2d3e4f5a6', workloads: 2, workloadStates: { ASLEEP: 2 }, health: { status: 'ok', problems: [] } }] : []),
+        ...(withGoogle ? [{ name: 'dmtr-dormeto-dev-europe-west2', cloud: 'gcp', region: 'europe-west2', account: 'dormeto-dev', source: 'cli', version: '0.40.0', build: 'b1c2d3e4f5a6', workloads: 2, workloadStates: { ASLEEP: 2 }, health: { status: 'ok', problems: [] }, ...(googleVerdict ? { upgrade: googleVerdict } : {}) }] : []),
       ],
     };
   }),
@@ -139,6 +143,7 @@ describe('Routers view', () => {
     server.running = null;
     server.ended = { status: 'succeeded' };
     withGoogle = false;
+    googleVerdict = undefined;
     withOld = false;
     document.body.innerHTML = '';
   });
@@ -467,6 +472,80 @@ describe('Routers view', () => {
     expect(tip.textContent).toContain(`warning: ${DRIFT}`);
     expect(tip.textContent).toContain('alert since 3 h ago');
     wrapper.unmount();
+  });
+
+  // A Google Cloud router's upgrade (router upgrade design 2026-12-06 §6.3): the API's verdict is read, never made here.
+  describe('a Google Cloud router\'s upgrade', () => {
+    const versionCell = (wrapper: Awaited<ReturnType<typeof mountView>>) => cellOf(wrapper, GOOGLE, 'Version');
+
+    it('offers the same upgrade icon when the verdict is possible, to the verdict\'s version, and explains it in Google Cloud\'s words', async () => {
+      withGoogle = true;
+      googleVerdict = { possible: true, to: '0.45.0' };
+      const wrapper = await mountView();
+      const upgrade = versionCell(wrapper).find(`button[aria-label="Upgrade ${GOOGLE} to 0.45.0"]`);
+      expect(upgrade.exists()).toBe(true);
+      // The version beside it is the verdict's, not the list's `available` (0.23.0 here).
+      expect(versionCell(wrapper).find('.dm-version__next').text()).toBe('0.45.0');
+      await hover(upgrade);
+      const text = document.querySelector('.v-overlay--active')?.textContent ?? '';
+      expect(text).toContain(`Upgrade ${GOOGLE} from 0.40.0 to 0.45.0`);
+      expect(text).toMatch(/the router updates its waker, then its controller/);
+      expect(text).toMatch(/workloads keep their state/);
+      expect(text).toMatch(/starts at once/i);
+      expect(text).not.toMatch(/command role|functions, roles/);
+      expect(columnTexts(wrapper, 'routers', (routers: { name: string }[]) => routers.find((r) => r.name === GOOGLE)!).Version).toBe('0.40.0 (build b1c2d3e4f5a6) · 0.45.0 available');
+      wrapper.unmount();
+    });
+
+    it('starts the upgrade as an AWS router\'s: the same operation, a toast naming the verdict\'s version, the icon animated at once', async () => {
+      withGoogle = true;
+      googleVerdict = { possible: true, to: '0.45.0' };
+      const wrapper = await mountView();
+      await wrapper.find(`button[aria-label="Upgrade ${GOOGLE} to 0.45.0"]`).trigger('click');
+      await flushPromises();
+      await sleep(50);
+      expect(JSON.parse(String(calls.find((c) => c.path === '/operations')!.init!.body))).toEqual({ type: 'upgrade-router', router: GOOGLE });
+      expect(document.querySelector('.v-snackbar')?.textContent).toContain(`Upgrade of ${GOOGLE} to 0.45.0 started`);
+      const upgrading = wrapper.find(`a[aria-label="Upgrading ${GOOGLE}: follow it in Operations"]`);
+      expect(upgrading.exists()).toBe(true);
+      await hover(upgrading);
+      expect(document.body.textContent).toMatch(new RegExp(`Upgrading ${GOOGLE} to 0\\.45\\.0: the router updates its waker, then its controller`));
+      wrapper.unmount();
+    });
+
+    it('offers it to administrators only', async () => {
+      withGoogle = true;
+      googleVerdict = { possible: true, to: '0.45.0' };
+      const wrapper = await mountView('/routers', 'operator');
+      expect(versionCell(wrapper).find('button').exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it('says the API\'s sentence, with its command, in place of the button when the upgrade is the CLI\'s', async () => {
+      withGoogle = true;
+      googleVerdict = { possible: false, reason: 'upgrade-not-granted', text: NOT_GRANTED };
+      const wrapper = await mountView();
+      expect(versionCell(wrapper).find('button').exists()).toBe(false);
+      const hint = versionCell(wrapper).find(`[aria-label="${GOOGLE}: ${NOT_GRANTED}"]`);
+      expect(hint.exists()).toBe(true);
+      expect(hint.attributes('tabindex')).toBe('0');
+      await hover(hint);
+      expect(document.querySelector('.v-overlay--active')?.textContent).toContain(NOT_GRANTED);
+      expect(columnTexts(wrapper, 'routers', (routers: { name: string }[]) => routers.find((r) => r.name === GOOGLE)!).Version).toBe('0.40.0 (build b1c2d3e4f5a6) · upgraded with the CLI');
+      wrapper.unmount();
+    });
+
+    it('shows the version alone for a router up to date, for a release that names no Google Cloud image, and for a router that did not answer', async () => {
+      withGoogle = true;
+      for (const verdict of [{ possible: false, reason: 'up-to-date' }, { possible: false, reason: 'no-release', text: 'A Google Cloud router is upgraded with the CLI: dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.40.0' }, undefined]) {
+        googleVerdict = verdict;
+        const wrapper = await mountView();
+        expect(versionCell(wrapper).find('.dm-version').element.children).toHaveLength(1);
+        expect(versionCell(wrapper).find('.dm-version__number').text()).toBe('0.40.0');
+        expect(columnTexts(wrapper, 'routers', (routers: { name: string }[]) => routers.find((r) => r.name === GOOGLE)!).Version).toBe('0.40.0 (build b1c2d3e4f5a6)');
+        wrapper.unmount();
+      }
+    });
   });
 
   it('says that a router written in Terraform has a newer version, upgraded with its Terraform rather than from here', async () => {

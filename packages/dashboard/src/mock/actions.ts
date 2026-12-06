@@ -2,7 +2,7 @@
 import type { Candidate, DiscoveryConfig } from '@dormeto/discovery/types';
 import type { DescriptionInfo, Pause } from '../types';
 import { JOIN_PROBLEM, isEndedDays, isJoinMinutes } from '../schedule';
-import { AVAILABLE } from './fixtures';
+import { AVAILABLE, GOOGLE_AVAILABLE } from './fixtures';
 import { putRouterDefaults, putWorkloadLevels } from './levels';
 import { descriptionProblem } from '@dormeto/fleet/description';
 import { groupNameProblem, tagsProblem } from '../tags';
@@ -11,7 +11,7 @@ import { rowsOf } from '../tags';
 import { cloudOf, isCandidateRegion } from '@dormeto/fleet/clouds';
 import { ACCOUNTS, ME, accountName } from './org';
 import {
-  addOperation, audited, change, fail, hasHibernation, hibernationOf, googlePathsOf, matches, onboardEffect, plan, operationStatus, restatus, routerIn, routerOf, runRecord, workloadOf,
+  addOperation, audited, change, fail, googleVerdict, hasHibernation, hibernationOf, googlePathsOf, matches, onboardEffect, plan, operationStatus, restatus, routerIn, routerOf, runRecord, workloadOf,
   type Demo, type DemoGroup, type DemoOperation, type DemoRouter, type DemoWorkload, type WorkflowType,
   knowsRecurrences, routerSettingsView,
 } from './state';
@@ -281,6 +281,21 @@ export function startOperation(d: Demo, body: Body, now: number) {
         },
       };
       target = `${router.name}/${w.workloadId}`;
+    } else if (type === 'upgrade-router' && router.cloud === 'gcp') {
+      // A Google Cloud router upgrades itself when its verdict allows it; else the API's 409 with the verdict's sentence.
+      const verdict = googleVerdict(router);
+      if (!verdict.possible) fail(409, 'conflict', verdict.text ?? `router ${router.name} is up to date: it runs ${router.version}`);
+      const to = (verdict as { to: string }).to;
+      op = {
+        id, type, target: where, input: { ...where, version: to }, by: ME, createdAt: now,
+        // The router's upgrade is read every 10 s until it ends.
+        steps: plan(type, now, {
+          cloud: 'gcp', slow: { step: 'upgrade', ms: 40 * SECOND, every: 10 * SECOND },
+          details: { 'find router': `${router.name} ${router.version}`, upgrade: `router ${to}`, 'verify router': `${to} (${GOOGLE_AVAILABLE.build})` },
+        }),
+        effect: () => Object.assign(router, { version: to, build: GOOGLE_AVAILABLE.build }),
+      };
+      target = router.name;
     } else {
       if (router.source === 'terraform') fail(409, 'conflict', `${router.name} is written in Terraform: change it with its router module`);
       if (type === 'upgrade-router') {
