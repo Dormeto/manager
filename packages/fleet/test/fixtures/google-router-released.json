@@ -1,0 +1,9 @@
+{
+  "version": "0.45.0",
+  "digests": {
+    "europe": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "us": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "asia": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "access": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}

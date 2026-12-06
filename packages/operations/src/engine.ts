@@ -148,10 +148,11 @@ const planOf = (type: WorkflowType, target: Record<string, string>) => (onGoogle
 const GOOGLE_ONBOARDER_ACTIONS = new Set(['preview', 'onboard', 'offboard']);
 const GOOGLE_ONBOARDER_MS = 300_000;
 // A Google Cloud router's upgrade of itself: its request reads Dormeto's registry before it answers (60 s); its last upgrade
-// is then read every 10 s for up to 12 minutes (the router gives one up after 15).
+// is then read every 10 s for up to 16 minutes: the router reads one failed 15 minutes after its start, so the end the
+// manager records is the router's own.
 const GOOGLE_UPGRADE_REQUEST_MS = 60_000;
 const UPGRADE_READ_S = 10;
-const UPGRADE_MAX = 12 * MINUTE;
+const UPGRADE_MAX = 16 * MINUTE;
 // A project number: Resource Manager's `projects/<number>`, which the tag bindings' parents name.
 const PROJECT_NUMBER = /^\d{1,20}$/;
 const labelsOf = (targets: TagTarget[]) => targets.map((t) => t.label).join(', ');
@@ -903,28 +904,53 @@ export function createEngine(deps: EngineDeps) {
     return (await access(op)).invoke(arn, payload);
   };
 
-  // A Google Cloud router's upgrade of itself (router upgrade design 2026-12-06 §6.2), under the router's lock. A first run
-  // makes the verdict the API showed again, from the router's answer now and the release's pin, and fails with its reason
-  // and sentence; then sends the `upgrade` action with that pin (never another digest) and who asked. The next runs read the
-  // router's last upgrade every 10 s, its step as the detail, for up to 12 minutes: `done` ends the step, with the version on
-  // the router's record as an AWS upgrade writes it; `failed` fails it with the router's error. A request the router does
-  // not take is followed when its last upgrade runs (another request's, or this step's own before a crash: the router
-  // answers its refusals with a code and its words, not its reason, so its state says it), else fails with its words.
-  // A router already at the release (this step's upgrade, ended before it ran again) ends the step. Every failure is
-  // thrown: the operation's end frees the lock.
+  // A Google Cloud router's upgrade of itself (router upgrade design 2026-12-06 §6.2), under the router's lock.
+  // Before the request (a first run, or a run again after a crash that lost what the step had written):
+  // - the release must name the image (else `no-release`, the router not called);
+  // - the router's last upgrade is read first: one that runs to the release's version is followed, whatever else the router
+  //   answers or not (its controller may be being replaced); one that failed to that version since this operation began
+  //   is this step's own, and fails it with the router's error (no second request hides it);
+  // - then the verdict the API showed is made again from the router's answer now, and fails the step with its reason and
+  //   sentence; a router already at the release, with no upgrade to it unfinished, ends the step (the CLI upgraded it);
+  // - then the `upgrade` action is sent with the release's pin (never another digest) and who asked. A request the router
+  //   does not take is followed when its last upgrade runs to that version (the router answers its refusals with a code and
+  //   its words, not its reason, so its state says it), else fails with its words.
+  // Then the router's last upgrade is read every 10 s, its step as the detail, for up to 16 minutes (the router ends one
+  // itself after 15, so the end is the router's own): `done` for the release's version ends the step, with the version on
+  // the router's record as an AWS upgrade writes it; `failed` for it fails the step with the router's error. Every failure
+  // is thrown: the operation's end frees the lock.
   async function upgradeGoogleRouter(op: Operation): Promise<Outcome> {
     const router = op.context.router as RouterRef;
     const [project, region] = [op.target.account!, op.target.region!];
     const pin = deps.googlePin ?? releasedGooglePin;
+    type Last = { state?: string; step?: string; error?: string; version?: string; startedAt?: number };
     // The version on the router's record from now: the views show it before the router's next report.
     const record = async (version: string, build: string | undefined) => {
       const installed = await records.getRouter(project, region);
       if (installed) await records.putRouter({ ...installed, version, ...(build !== undefined ? { build } : {}), installedAt: iso(now()) });
     };
-    const last = async () => await invokeRouter(op, 'controller', { action: 'upgrade', op: 'get' }) as { state?: string; step?: string; error?: string; version?: string } | null;
+    const last = async () => await invokeRouter(op, 'controller', { action: 'upgrade', op: 'get' }) as Last | null;
+    const follow = (version: string, step: string | undefined): Outcome => {
+      op.context.upgrade = { version, sentAt: now(), step: step ?? 'queued' };
+      return { status: 'wait', seconds: UPGRADE_READ_S, detail: step ?? 'queued', changed: true };
+    };
     const following = op.context.upgrade as { version: string; sentAt: number; step: string } | undefined;
     if (!following) {
+      if (pin.version === null || pin.version !== deps.settings.routerVersion) {
+        const verdict = googleUpgrade(null, { project, region, version: router.version ?? '' }, pin, deps.settings.routerVersion);
+        throw new Error(verdict.possible ? 'no-release' : `${verdict.reason}: ${verdict.text}`);
+      }
+      const { version, digests, access } = pin;
+      const runs = (state: Last | null | undefined) => state?.state === 'running' && state.version === version;
+      // A router before the action refuses this read: its verdict below says so.
+      const before = await last().catch(() => null);
+      if (runs(before)) return follow(version, before!.step);
+      if (before?.state === 'failed' && before.version === version && typeof before.startedAt === 'number' && before.startedAt >= Date.parse(op.createdAt)) {
+        throw new Error(before.error ?? `the router's upgrade failed at ${before.step ?? 'its start'}`);
+      }
       const info = await invokeRouter(op, 'controller', { action: 'router' }) as { router?: { version?: string; build?: string }; upgrade?: GoogleUpgradeAnswer } | null;
+      // Started between the two reads.
+      if (runs(info?.upgrade?.last as Last | null | undefined)) return follow(version, (info!.upgrade!.last as Last).step);
       const running = typeof info?.router?.version === 'string' ? info.router.version : router.version ?? '';
       const verdict = googleUpgrade(info?.upgrade ?? null, { project, region, version: running }, pin, deps.settings.routerVersion);
       if (!verdict.possible && verdict.reason === 'up-to-date') {
@@ -932,24 +958,22 @@ export function createEngine(deps: EngineDeps) {
         return { status: 'done', detail: `router ${running}` };
       }
       if (!verdict.possible) throw new Error(`${verdict.reason}: ${verdict.text}`);
-      // Possible: the pin is a release's, the manager's router version.
-      const { version, digests, access } = pin as Extract<GooglePinFile, { version: string }>;
-      let step = 'queued';
       try {
         await invokeRouter(op, 'controller', { action: 'upgrade', version, digests, access, by: op.by });
       } catch (err) {
         const state = await last().catch(() => null);
-        if (state?.state !== 'running') throw err;
-        step = state.step ?? step;
+        if (!runs(state)) throw err;
+        return follow(version, state!.step);
       }
-      op.context.upgrade = { version, sentAt: now(), step };
-      return { status: 'wait', seconds: UPGRADE_READ_S, detail: step, changed: true };
+      return follow(version, 'queued');
     }
-    // While its controller is replaced, the router may not answer: read again until the limit.
-    let state: Awaited<ReturnType<typeof last>> = null;
+    // While its controller is replaced, the router may not answer: read again until the limit. What it says of another
+    // version is not this upgrade's.
+    let state: Last | null = null;
     let detail: string;
     try {
-      state = await last();
+      const read = await last();
+      if (read?.version === following.version) state = read;
       following.step = state?.step ?? following.step;
       detail = following.step;
     } catch (err) {

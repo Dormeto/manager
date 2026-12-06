@@ -21,6 +21,21 @@ describe('the Google Cloud router pin', () => {
     expect(fleet.googleUpgrade).toBe(googleUpgrade);
   });
 
+  // Before and after a release: the release writes the file in the commit that pins the router in package.json.
+  it('is committed with no version, or with the router version the manager pins', () => {
+    const pinned = (JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { dormeto: { router: string } }).dormeto.router;
+    expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+    expect([null, pinned]).toContain(googlePin.version);
+  });
+
+  it('reads the file as the release tool writes it: two-space JSON with a trailing newline, the access digest 64 hex', () => {
+    const text = readFileSync(new URL('./fixtures/google-router-released.json', import.meta.url), 'utf8');
+    const pin = readGooglePin(JSON.parse(text));
+    expect(pin).toEqual({ version: '0.45.0', digests: { europe: sha('a'), us: sha('b'), asia: sha('c') }, access: 'd'.repeat(64) });
+    // The form the tool writes (vision tools/release/lib.mjs googlePin): what is read, written again, is the file.
+    expect(`${JSON.stringify(pin, null, 2)}\n`).toBe(text);
+  });
+
   it('reads a release\'s pin whole, and anything else as no version', () => {
     expect(readGooglePin(PIN)).toEqual(PIN);
     expect(readGooglePin({ ...PIN, extra: 1 })).toEqual(PIN);
@@ -57,6 +72,19 @@ describe('googleUpgrade', () => {
       expect(googleUpgrade(undefined, { ...ROUTER, version }, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
       expect(googleUpgrade({ allowed: false, image: 'own', access: 'other' }, { ...ROUTER, version }, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
     }
+  });
+
+  it('is possible again for a router at the pin\'s version whose last upgrade to it failed: the router finishes it when asked again', () => {
+    const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again' };
+    const at = { ...ROUTER, version: '0.45.0' };
+    expect(googleUpgrade({ ...ANSWER, last: lost }, at, PIN, '0.45.0')).toEqual({ possible: true, to: '0.45.0' });
+    // Only for the pin's version, only while it reads failed, only at that version; and the router's other refusals hold.
+    for (const last of [{ ...lost, version: '0.44.1' }, { ...lost, state: 'done' }, { ...lost, state: 'running' }, { state: 'none' }, null, 'failed']) {
+      expect(googleUpgrade({ ...ANSWER, last }, at, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    }
+    expect(googleUpgrade({ ...ANSWER, last: lost }, { ...ROUTER, version: '0.45.1' }, PIN, '0.45.0')).toEqual({ possible: false, reason: 'up-to-date' });
+    expect(googleUpgrade({ ...ANSWER, allowed: false, last: lost }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'upgrade-not-granted' });
+    expect(googleUpgrade({ ...ANSWER, access: 'acc-0', last: lost }, at, PIN, '0.45.0')).toMatchObject({ possible: false, reason: 'access-change' });
   });
 
   it('says too-old for a router whose answer has no upgrade, before the other reasons', () => {

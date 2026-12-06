@@ -620,8 +620,11 @@ describe('Google Cloud routers', () => {
       expect(row).not.toHaveProperty('upgrade');
     });
 
-    it('decides a reporting router\'s verdict without a call when the release or its version says, else asks it once and keeps the answer a minute', async () => {
-      // Up to date, and no release: no call (as before this design: a reporting router is not called for its row).
+    // A later release, which a router with the action (0.45.0) is behind.
+    const NEXT = { ...PIN, version: '0.46.0' };
+    const NEXT_INSTALL = 'dormeto gcp routers install --project dormeto-dev --region europe-west2 --version 0.46.0';
+
+    it('decides a reporting router\'s verdict without a call when the release or its version says: no release, up to date, or a router before the upgrade action', async () => {
       const current = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')] });
       expect(await rowOf(current)).toMatchObject({ reporting: true, version: '0.45.0', upgrade: { possible: false, reason: 'up-to-date' } });
       const unreleased = manager({ routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')] });
@@ -629,12 +632,19 @@ describe('Google Cloud routers', () => {
       // Upgraded by the manager since its last report: the registry's version is the one it runs.
       const upgraded = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', installedAt: new Date(NOW - 1000).toISOString() })], summaries: [summary('0.44.0')] });
       expect(await rowOf(upgraded)).toMatchObject({ version: '0.45.0', upgrade: { possible: false, reason: 'up-to-date' } });
+      // Routers 0.40.0 to 0.44.0 have no upgrade answer: said too old from their report, none of them called at each list.
+      for (const version of ['0.40.0', '0.44.0', '0.44.3-dev.1']) {
+        const old = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version })], summaries: [summary(version)], controller: () => info(version) });
+        expect((await rowOf(old)).upgrade).toEqual({ possible: false, reason: 'too-old', text: `Routers before 0.45.0 are upgraded with the CLI: ${INSTALL}` });
+        expect(old.actions()).toEqual([]);
+      }
       expect([current.actions(), unreleased.actions(), upgraded.actions()]).toEqual([[], [], []]);
+    });
 
-      // Behind the release: asked, once a minute at most.
+    it('asks a reporting router behind the release once, and keeps its answer a minute', async () => {
       let at = NOW;
-      const behind = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')], controller: () => info('0.44.0', ALLOWED), now: () => at });
-      expect(await rowOf(behind)).toMatchObject({ reporting: true, version: '0.44.0', upgrade: { possible: true, to: '0.45.0', last: { state: 'none' } } });
+      const behind = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', ALLOWED), now: () => at });
+      expect(await rowOf(behind)).toMatchObject({ reporting: true, version: '0.45.0', upgrade: { possible: true, to: '0.46.0', last: { state: 'none' } } });
       expect(behind.actions().map((a) => a.payload.action)).toEqual(['router']);
       at = NOW + 59_000;
       expect((await rowOf(behind)).upgrade).toMatchObject({ possible: true });
@@ -642,14 +652,78 @@ describe('Google Cloud routers', () => {
       at = NOW + 61_000;
       expect((await rowOf(behind)).upgrade).toMatchObject({ possible: true });
       expect(behind.actions()).toHaveLength(2);
+    });
 
-      // A router that does not answer keeps its row from its report, without a verdict; it is asked again at the next read.
-      const silent = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')], controller: () => answer(500, { error: 'boom' }) });
+    it('keeps a failed answer a minute too: a router that does not answer keeps its row from its report, without a verdict, and is not asked at every list', async () => {
+      let at = NOW;
+      const silent = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => answer(500, { error: 'boom' }), now: () => at });
       const row = await rowOf(silent);
-      expect([row.reporting, row.version, row.error]).toEqual([true, '0.44.0', undefined]);
+      expect([row.reporting, row.version, row.error]).toEqual([true, '0.45.0', undefined]);
       expect(row).not.toHaveProperty('upgrade');
+      expect(silent.actions()).toHaveLength(1);
+      at = NOW + 59_000;
+      expect(await rowOf(silent)).not.toHaveProperty('upgrade');
+      expect(silent.actions()).toHaveLength(1);
+      at = NOW + 61_000;
       await rowOf(silent);
       expect(silent.actions()).toHaveLength(2);
+    });
+
+    it('makes the verdict from the version the router has just answered, not from its older report', async () => {
+      // Upgraded with the CLI since its last report: the row must not offer what the operation would refuse.
+      const m = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.46.0', ALLOWED) });
+      expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'up-to-date', last: { state: 'none' } });
+      // And again from the answer kept.
+      expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'up-to-date', last: { state: 'none' } });
+      expect(m.actions()).toHaveLength(1);
+      const res = await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }));
+      expect([res.statusCode, json(res).message]).toEqual([409, `router ${NAME} is up to date: it runs 0.46.0`]);
+    });
+
+    it('asks the reporting routers among the calls of the rows of those that do not report, each row with its verdict', async () => {
+      const US = 'dmtr-dormeto-dev-us-central1';
+      const m = manager({
+        pin: NEXT, routerVersion: '0.46.0',
+        routers: [gcp({ version: '0.45.0' }), gcp({ name: 'dmtr-us-central1', region: 'us-central1', controller: OTHER, version: '0.45.0' })],
+        // europe-west2 reports; us-central1 does not: its row is its `router` answer.
+        summaries: [summary('0.45.0')],
+        controller: (req) => (req.url.startsWith(OTHER) ? info('0.45.0', { ...ALLOWED, allowed: false }) : info('0.45.0', ALLOWED)),
+      });
+      const rows = json(await m.api(event('GET', '/api/routers', 'dmt-viewer'))).routers as { name: string; reporting: boolean; upgrade?: unknown; workloads?: number }[];
+      const [reporting, silent] = [rows.find((r) => r.name === NAME)!, rows.find((r) => r.name === US)!];
+      expect([reporting.reporting, reporting.upgrade]).toEqual([true, { possible: true, to: '0.46.0', last: { state: 'none' } }]);
+      expect([silent.reporting, silent.workloads, silent.upgrade]).toEqual([false, 0, {
+        possible: false, reason: 'upgrade-not-granted', last: { state: 'none' },
+        text: 'This router\'s project has not allowed upgrades from the manager: dormeto gcp routers install --project dormeto-dev --region us-central1 --version 0.46.0 --with upgrades',
+      }]);
+      // One call a router.
+      expect(m.actions().map((a) => [new URL(a.url).origin, a.payload.action]).sort()).toEqual([[CONTROLLER, 'router'], [OTHER, 'router']].sort());
+    });
+
+    it('offers the upgrade again where the router\'s answer is read, for a router at the release whose last upgrade to it failed; the list makes no call for it', async () => {
+      const lost = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'health', error: 'the upgrade did not end: ask again', by: 'ops@example.com', startedAt: 1 };
+      const m = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', { ...ALLOWED, last: lost }) });
+      expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'up-to-date' });
+      expect(m.actions()).toEqual([]);
+      expect(json(await m.api(event('GET', `/api/routers/${NAME}`, 'dmt-admin'))).upgrade).toEqual({ possible: true, to: '0.45.0', last: lost });
+      const res = await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }));
+      expect(res.statusCode).toBe(202);
+      expect(m.created).toEqual([['upgrade-router', { account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0' }]]);
+    });
+
+    it('shows who asked for the last upgrade to administrators only', async () => {
+      const last = { state: 'done', version: '0.45.0', from: '0.44.0', step: 'done', by: 'admin@example.com', startedAt: 1, endedAt: 2 };
+      const { by: _by, ...anonymous } = last;
+      const m = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], controller: () => info('0.45.0', { ...ALLOWED, last }) });
+      for (const [groups, shown] of [['dmt-viewer', anonymous], ['dmt-operator', anonymous], ['dmt-admin', last]] as const) {
+        expect((await rowOf(m, groups)).upgrade).toEqual({ possible: true, to: '0.46.0', last: shown });
+        expect(json(await m.api(event('GET', `/api/routers/${NAME}`, groups))).upgrade).toEqual({ possible: true, to: '0.46.0', last: shown });
+      }
+      // The same from the answer kept, for a router that reports.
+      const reporting = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', { ...ALLOWED, last }) });
+      expect((await rowOf(reporting, 'dmt-admin')).upgrade.last).toEqual(last);
+      expect((await rowOf(reporting, 'dmt-viewer')).upgrade.last).toEqual(anonymous);
+      expect(reporting.actions()).toHaveLength(1);
     });
 
     it('leaves the AWS routers\' rows and details as they were: no verdict, no call for it', async () => {
@@ -664,7 +738,8 @@ describe('Google Cloud routers', () => {
     it('answers a router\'s details with the verdict in place of the router\'s own upgrade answer', async () => {
       const last = { state: 'failed', version: '0.45.0', from: '0.44.0', step: 'waker', error: 'the revision did not start', by: 'ops@example.com', startedAt: 1, endedAt: 2 };
       const m = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], controller: () => info('0.44.0', { ...ALLOWED, last }) });
-      const details = json(await m.api(event('GET', `/api/routers/${NAME}`, 'dmt-viewer')));
+      // An administrator reads who asked (`by`); the other roles do not (their test is below).
+      const details = json(await m.api(event('GET', `/api/routers/${NAME}`, 'dmt-admin')));
       expect(details.upgrade).toEqual({ possible: true, to: '0.45.0', last });
       expect(details.router.version).toBe('0.44.0');
       const refused = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], controller: () => info('0.44.0', { ...ALLOWED, allowed: false }) });
@@ -676,19 +751,19 @@ describe('Google Cloud routers', () => {
     it('accepts upgrade-router with 202 when the verdict allows it, read from the router now, with the release\'s version as its input', async () => {
       let at = NOW;
       let upgrade: Record<string, unknown> = ALLOWED;
-      const m = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')], controller: () => info('0.44.0', upgrade), now: () => at });
+      const m = manager({ pin: NEXT, routerVersion: '0.46.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')], controller: () => info('0.45.0', upgrade), now: () => at });
       // The view's answer is kept a minute; the operation asks the router again.
       expect((await rowOf(m)).upgrade).toMatchObject({ possible: true });
       const res = await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }));
       expect([res.statusCode, json(res).operation.id]).toEqual([202, 'op-1']);
-      expect(m.created).toEqual([['upgrade-router', { account: 'dormeto-dev', region: 'europe-west2', version: '0.45.0' }]]);
+      expect(m.created).toEqual([['upgrade-router', { account: 'dormeto-dev', region: 'europe-west2', version: '0.46.0' }]]);
       expect(m.actions().map((a) => a.payload.action)).toEqual(['router', 'router']);
       expect(m.audit.at(-1)).toMatchObject({ action: 'operation-upgrade-router', target: NAME, result: 'started op-1' });
       // What the router says now wins over the minute kept: the grant removed since.
       upgrade = { ...ALLOWED, allowed: false };
       at = NOW + 1000;
       const refused = await m.api(event('POST', '/api/operations', 'dmt-admin', { type: 'upgrade-router', router: NAME }));
-      expect([refused.statusCode, json(refused)]).toEqual([409, { error: 'conflict', message: `This router's project has not allowed upgrades from the manager: ${INSTALL} --with upgrades` }]);
+      expect([refused.statusCode, json(refused)]).toEqual([409, { error: 'conflict', message: `This router's project has not allowed upgrades from the manager: ${NEXT_INSTALL} --with upgrades` }]);
       // And the views say it at once.
       expect((await rowOf(m)).upgrade).toMatchObject({ possible: false, reason: 'upgrade-not-granted' });
       expect(m.created).toHaveLength(1);

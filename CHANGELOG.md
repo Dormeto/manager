@@ -21,13 +21,18 @@ CLI script, of the same release).
   `{ possible: true, to }`, or `{ possible: false, reason, text }` with the reason (`no-release`, `up-to-date`,
   `too-old`, `own-image`, `upgrade-not-granted`, `access-change`) and a sentence that ends with the
   `dormeto gcp routers install` command for its project, region and version; `last` is the router's last upgrade
-  when its answer was read. A reporting router behind the release is asked for it among the list's calls, and its
-  answer is kept a minute. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
+  when its answer was read, with who asked (`by`) for administrators only. A reporting router is not called for its
+  row when the release or its report decides (no release, up to date, a router before 0.45.0); one behind the release
+  is asked among the list's calls, and its answer, or that it did not answer, is kept a minute. A router at the
+  release whose last upgrade to it failed is offered the upgrade again where its answer is read (its details, the
+  operation): the router finishes it. `POST /api/operations` with `type: "upgrade-router"` on a Google Cloud router answers 202
   when the upgrade is possible, and 409 `conflict` with the sentence otherwise (it answered 400 "upgraded with the
   CLI"); administrators only, as on AWS. The operation runs `find router`, `lock router`, `upgrade`, `verify router`:
   it sends the router's `upgrade` action with the release's digests, reads the router's upgrade every 10 s for up to
-  12 minutes with the router's step as its detail, ends as the router's upgrade does, and records the version so the
-  views show it before the router's next report. An AWS router's upgrade is unchanged.
+  16 minutes (the router ends one itself after 15) with the router's step as its detail, ends as the router's upgrade
+  to that version does, and records the version so the views show it before the router's next report. A step run
+  again follows the upgrade that runs, and fails with the router's error when its own request failed, without a
+  second request. An AWS router's upgrade is unchanged.
 - **The dashboard upgrades a Google Cloud router, or says why not:** Routers and a router's page read the API's
   `upgrade` and decide nothing. When it is possible, administrators have the Upgrade button AWS routers have, beside
   the version, to the version the API names; it starts the same operation, followed in Operations with its four

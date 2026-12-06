@@ -103,13 +103,21 @@ export function googleUpgradeText(reason: GoogleUpgradeReason | string, project:
 // the `router` action's `upgrade`, `running` the router and the version it runs ('' when unknown: the router then says),
 // `pin` the release's file, `pinned` the manager's router version. Nothing is offered that the router then refuses for
 // what it is (its image, its grants, its access); an upgrade that runs is followed.
+// One case is offered that the router may refuse `not-newer`: a failed upgrade to the pin's version followed by the CLI's
+// install of it (the answer does not say which version the install record names).
 export function googleUpgrade(answer: GoogleUpgradeAnswer | null | undefined, running: { project: string; region: string; version: string }, pin: GooglePinFile, pinned: string | null | undefined): GoogleUpgradeVerdict {
   const no = (reason: GoogleUpgradeReason, version: string | null | undefined): GoogleUpgradeVerdict => {
     const text = googleUpgradeText(reason, running.project, running.region, version);
     return { possible: false, reason, ...(text ? { text } : {}) };
   };
   if (pin.version === null || pin.version !== pinned) return no('no-release', pinned);
-  if (/^\d+\.\d+\.\d+/.test(running.version) && compareVersions(pin.version, running.version) <= 0) return no('up-to-date', pin.version);
+  // At the pin's version or later: up to date, unless the router's last upgrade to that version reads failed while it
+  // runs it (its work gave up after the controller's swap, the install record still naming the version before): the router
+  // takes the same request again and finishes it, so the upgrade is offered, the router's other refusals holding.
+  const order = /^\d+\.\d+\.\d+/.test(running.version) ? compareVersions(pin.version, running.version) : 1;
+  const last = answer?.last as { state?: unknown; version?: unknown } | null | undefined;
+  const unfinished = order === 0 && typeof last === 'object' && last?.state === 'failed' && last.version === pin.version;
+  if (order <= 0 && !unfinished) return no('up-to-date', pin.version);
   if (!answer) return no('too-old', pin.version);
   if (answer.image === 'own') return no('own-image', pin.version);
   if (answer.allowed !== true || answer.image !== 'dormeto') return no('upgrade-not-granted', pin.version);
