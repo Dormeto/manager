@@ -9,7 +9,8 @@ import type { InstalledRouter, Operation, WorkflowType } from '@dormeto/operatio
 import { GoogleError, type GoogleConnection, type ServiceAccount } from '@dormeto/google';
 import type { Refusal } from '@dormeto/google/router';
 // The commands that fix what the manager can't do on Google Cloud, as the watchdog's probe records them too.
-import { cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud } from '@dormeto/fleet/clouds';
+import { cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, googleUpgrade, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict } from '@dormeto/fleet/clouds';
+import { googlePin as releasedGooglePin } from '@dormeto/fleet/google-pin';
 import { GOOGLE_CALL_MS, routerCaller, type GoogleCalls, type LambdaSend } from '@dormeto/fleet/router-call';
 import { STANDALONE_RECOMMENDABLE, STANDALONE_ROUTER, STANDALONE_ROUTERS, STANDALONE_WINDOWS, knowsIdleSignals, sentEtag, activityPlan, googleActivityPlan, type ActivityQuery, type GoogleBackend, type PlannedSignal, busyMinutes, signalValues, type ActivityBackend, type ActivitySettings, baselineHours, checkMinutesOf, descriptionProblem, summaryOf, type Description, type DescriptionKey, historyView, idleWindowAdvice, reporting, savingsOf, type Baseline, type Discounts, type Group, type HistoryEntry, type RouterSummary, type SavingsDay, type SavingsSettings, type SavingsSummary, type UpdateCheck, type UpdateResult, type IdleWindowAdvice, type StoppedItem, type WorkloadSummary } from '@dormeto/fleet';
 import { addEnergy, savedEnergy, type Energy } from '@dormeto/fleet/energy';
@@ -256,6 +257,8 @@ export interface ApiOptions {
   managerAccount?: string;
   discoveryMode?: string; // the mode of the perimeter's default configuration (DISCOVERY_MODE: organization or account)
   routerVersion?: string; // the router version the manager installs and upgrades to
+  // The Google Cloud router image of the manager's release (the fleet's google-router.json when none: the tests give theirs).
+  googlePin?: GooglePinFile;
   // Routers and workloads as the routers report them (scale design §4): read instead of calling every router.
   fleet?: {
     listRouters(): Promise<RouterSummary[]>; listWorkloads(): Promise<WorkloadSummary[]>; getWorkload(account: string, region: string, id: string): Promise<WorkloadSummary | null>;
@@ -700,7 +703,7 @@ const settingsText = ({ hibernate, joinMinutes, endedWindowDays, defaults }: { h
   ...(defaults === undefined ? [] : [defaultsText(defaults, unset, defaultsBefore)]),
 ].join(', ');
 export function createApi({
-  routers: terraformRouters, invoke, audit, now = Date.now, newId = () => crypto.randomUUID(), version, users, install, update, preferences, discovery, google, operations, managerAccount, discoveryMode, routerVersion, alerts, ipLists, mfa, savings, globalSettings,
+  routers: terraformRouters, invoke, audit, now = Date.now, newId = () => crypto.randomUUID(), version, users, install, update, preferences, discovery, google, operations, managerAccount, discoveryMode, routerVersion, googlePin = releasedGooglePin, alerts, ipLists, mfa, savings, globalSettings,
   fleet, idleRequests, idleActivity, routerReports, visible = () => true, historyDays = 400, callTimeoutMs = 5_000, googleCallTimeoutMs = GOOGLE_CALL_MS, callConcurrency = 10, callDeadlineMs = 20_000, accessRoles, statesCacheMs = 3_600_000,
 }: ApiOptions) {
   // Routers of this request: written in Terraform, then installed by the manager (a unique name each: the AWS name is the
@@ -1229,11 +1232,64 @@ export function createApi({
     // The routers' rows as well (the Overview): from their summaries, or from the list answer of those that do not report.
     const routerRows = () => shown.map((router) => {
       const summary = summaries.get(router);
-      if (summary) return reportingRow(router, summary, workloads);
+      // The upgrade's verdict where it needs no call (the Routers view asks the routers).
+      if (summary) {
+        const row = reportingRow(router, summary, workloads);
+        return { ...row, ...upgradeKnown(router, row.version) };
+      }
       const result = called[silent.indexOf(router)]!;
-      return result.status === 'fulfilled' ? listedRow(router, result.value as Listed) : { ...where(router), error: (result.reason as Error).message, reporting: false };
+      if (result.status !== 'fulfilled') return { ...where(router), error: (result.reason as Error).message, reporting: false };
+      const row = listedRow(router, result.value as Listed);
+      return { ...row, ...upgradeKnown(router, row.version) };
     });
     return { rows, errors, routerRows };
+  }
+
+  // --- A Google Cloud router's upgrade from the manager (router upgrade design 2026-12-06 §6) ---
+  // One verdict (the fleet's googleUpgrade) for the views and the operation, from the manager's release (its pin and router
+  // version), the version the router runs and its `router` answer's `upgrade`. The release and the version decide alone when
+  // they can (no release, up to date, too old to be called); else the answer is read where the view already reads it (a
+  // router that does not report, a router's details), and for a reporting router's row asked for, among the list's calls
+  // (their concurrency and deadline), then kept a minute in this container. The operation always asks the router.
+  const UPGRADE_KEPT_MS = 60_000;
+  const upgradeKept = new Map<string, { at: number; answer: GoogleUpgradeAnswer | null }>();
+  const upgradeKey = (router: Router) => `${accountOfRouter(router)}#${router.region}`;
+  // The `upgrade` of a `router` answer, kept: null on a router before the action.
+  const keepUpgrade = (router: Router, info: unknown): GoogleUpgradeAnswer | null => {
+    const upgrade = (info as { upgrade?: unknown } | null)?.upgrade;
+    const answer = upgrade && typeof upgrade === 'object' ? upgrade as GoogleUpgradeAnswer : null;
+    upgradeKept.set(upgradeKey(router), { at: now(), answer });
+    return answer;
+  };
+  const upgradeVerdict = (router: Router, version: string | null | undefined, answer: GoogleUpgradeAnswer | null): GoogleUpgradeVerdict => (
+    googleUpgrade(answer, { project: accountOfRouter(router), region: router.region, version: version ?? '' }, googlePin, routerVersion));
+  // A Google Cloud router's `upgrade` in a view: the verdict, with the router's last upgrade when its answer was read.
+  // `answer`: the router's (null: it has none); undefined: not read here, so the one kept is used. 'ask': the router must
+  // be asked. Nothing for an AWS router.
+  function upgradeView(router: Router, version: string | null | undefined, answer?: GoogleUpgradeAnswer | null): { upgrade?: GoogleUpgradeVerdict & { last?: unknown } } | 'ask' {
+    if (cloudOfRouter(router) !== 'gcp') return {};
+    const kept = upgradeKept.get(upgradeKey(router));
+    const known = answer !== undefined ? answer : kept && now() - kept.at < UPGRADE_KEPT_MS ? kept.answer : undefined;
+    const view = (verdict: GoogleUpgradeVerdict) => ({ upgrade: { ...verdict, ...(known?.last != null ? { last: known.last } : {}) } });
+    const alone = upgradeVerdict(router, version, null);
+    // No release, or up to date: whatever the router says. Too old for the manager's calls: it has no such answer.
+    if (alone.possible || alone.reason !== 'too-old' || routerTooOld(version ?? '')) return view(alone);
+    return known === undefined ? 'ask' : view(upgradeVerdict(router, version, known));
+  }
+  // The same, without asking: nothing when the router must be asked.
+  const upgradeKnown = (router: Router, version: string | null | undefined, answer?: GoogleUpgradeAnswer | null) => {
+    const view = upgradeView(router, version, answer);
+    return view === 'ask' ? {} : view;
+  };
+  // A router's answer for its verdict, kept. A router too old for the manager's calls has none; another failure is thrown.
+  async function askUpgrade(router: Router): Promise<{ answer: GoogleUpgradeAnswer | null; version: string | null }> {
+    try {
+      const info = await invoke(router, { action: 'router' }) as { router?: { version?: unknown } } | null;
+      return { answer: keepUpgrade(router, info), version: typeof info?.router?.version === 'string' ? info.router.version : null };
+    } catch (err) {
+      if (err instanceof RouterError && err.refusal === 'router_too_old') return { answer: null, version: null };
+      throw err;
+    }
   }
 
   // A router that reports, from its summary and its workloads' summaries.
@@ -1433,12 +1489,16 @@ export function createApi({
         checkSchedule: info.health.checkSchedule, lastScheduledCheckAt: info.health.lastScheduledCheckAt,
         health: { status: info.health.status, problems: info.health.problems }, pauses: info.pauses,
         workloadStates: info.workloads.byState, paused: info.workloads.paused, lastActivityAt: info.workloads.lastActivityAt,
+        // A Google Cloud router's upgrade, from this same answer.
+        ...(router.cloud === 'gcp' ? upgradeKnown(router, info.router.version, keepUpgrade(router, info)) : {}),
       };
     } catch (err) {
       // A Google Cloud router the manager can't use: the refusal (the Routers view gives its command) and the version the
       // registry knows (a router too old is listed with it).
       const refused = err instanceof RouterError && err.refusal ? { refusal: err.refusal, ...(router.installed?.version ? { version: router.installed.version } : {}) } : {};
-      if (!unknownAction(err, 'router')) return { ...where(router), ...refused, error: (err as Error).message };
+      // Too old for the manager's calls: its upgrade is the CLI's. Any other failure says nothing of its upgrade.
+      const upgrade = err instanceof RouterError && err.refusal === 'router_too_old' ? upgradeKnown(router, router.installed?.version, null) : {};
+      if (!unknownAction(err, 'router')) return { ...where(router), ...refused, error: (err as Error).message, ...upgrade };
     }
     try {
       const listed = await invoke(router, { action: 'list' }) as Listed;
@@ -1719,7 +1779,19 @@ export function createApi({
       const shown = routers.filter((r) => visible(identity, { account: accountOfRouter(r), region: r.region }));
       const [{ summaries, workloads }, listed] = await Promise.all([reports(), operations?.list() ?? []]);
       const silent = shown.filter((r) => !summaries.has(r));
-      const called = await each(silent, (r) => routerRow(r), callTimeout);
+      // A reporting router's row is its report's. A Google Cloud one behind the manager's release is asked for what its
+      // upgrade needs, unless its answer is kept (a minute): among the same calls as the silent routers' rows, so within
+      // their concurrency and deadline. One that does not answer has no verdict.
+      const reported = new Map(shown.filter((r) => summaries.has(r)).map((r) => [r, reportingRow(r, summaries.get(r)!, workloads)]));
+      const asked = [...reported].filter(([r, row]) => upgradeView(r, row.version) === 'ask').map(([r]) => r);
+      const answers = await each<Router, unknown>([...silent, ...asked], (r) => (summaries.has(r) ? askUpgrade(r) : routerRow(r)), callTimeout);
+      const called = answers.slice(0, silent.length) as PromiseSettledResult<Awaited<ReturnType<typeof routerRow>>>[];
+      const upgradeOf = (router: Router, version: string | null) => {
+        const at = asked.indexOf(router);
+        const result = at < 0 ? undefined : answers[silent.length + at]!;
+        if (result?.status === 'rejected') return {};
+        return upgradeKnown(router, version, result ? (result.value as Awaited<ReturnType<typeof askUpgrade>>).answer : undefined);
+      };
       // The install, upgrade or uninstall running on a router (the dashboard shows it in progress).
       const running = listed.filter((op) => op.status === 'running' && ADMIN_TYPES.has(op.type));
       const operationOf = (router: Router) => {
@@ -1734,7 +1806,8 @@ export function createApi({
           const result = called[silent.indexOf(router)]!;
           return { ...(result.status === 'fulfilled' ? result.value : { ...where(router), error: (result.reason as Error).message }), reporting: false, ...operationOf(router), ...line };
         }
-        return { ...reportingRow(router, summary, workloads), ...operationOf(router), ...line };
+        const row = reported.get(router)!;
+        return { ...row, ...upgradeOf(router, row.version), ...operationOf(router), ...line };
       });
       return reply(200, { routers: rows, ...(routerVersion ? { available: { version: routerVersion } } : {}) });
     }
@@ -1748,7 +1821,9 @@ export function createApi({
           ? Object.fromEntries(Object.entries(details.configuration).map(([k, v]) => [k, v && typeof v === 'object' ? { ...v, source: 'manager' } : v]))
           : details?.configuration;
         const description = await descriptionOf({ kind: 'router', account: accountOfRouter(router), region: router.region });
-        return reply(200, { ...where(router), ...details, ...(configuration ? { configuration } : {}), ...description });
+        // A Google Cloud router's own `upgrade` answer gives way to the verdict made of it.
+        const upgrade = router.cloud === 'gcp' ? upgradeKnown(router, (details as { router?: { version?: string } } | null)?.router?.version, keepUpgrade(router, details)) : {};
+        return reply(200, { ...where(router), ...details, ...upgrade, ...(configuration ? { configuration } : {}), ...description });
       }
       if (method === 'GET' && b === 'description' && !action) return reply(200, await storedDescription({ kind: 'router', account: accountOfRouter(router), region: router.region }));
       if ((method === 'PUT' || method === 'DELETE') && b === 'description' && !action) {
@@ -2932,12 +3007,14 @@ export function createApi({
         input = { router: router.name, account, region: router.region, workloadId, ...onProject };
         target = `${router.name}/${workloadId}`;
       } else {
-        if (router.cloud === 'gcp') {
-          throw new HttpError(400, 'bad_request', type === 'upgrade-router'
-            ? `a Google Cloud router is upgraded with the CLI: ${installCommand(account, router.region, routerVersion)}`
-            : `a Google Cloud router is uninstalled with the CLI: dormeto gcp routers uninstall --project ${account} --region ${router.region}`);
+        // A Google Cloud router's uninstall changes IAM policies: the CLI's.
+        if (router.cloud === 'gcp' && type !== 'upgrade-router') {
+          throw new HttpError(400, 'bad_request', `a Google Cloud router is uninstalled with the CLI: dormeto gcp routers uninstall --project ${account} --region ${router.region}`);
         }
-        input = { account, region: router.region };
+        // Its upgrade is the router's own, when the verdict the views show allows it (router upgrade design 2026-12-06 §6.2):
+        // read from the router now unless the manager's release decides alone; else refused with the verdict's sentence.
+        const to = router.cloud === 'gcp' ? await googleUpgradeTarget(router) : null;
+        input = { account, region: router.region, ...(to ? { version: to } : {}) };
         target = router.name;
       }
     }
@@ -2951,6 +3028,22 @@ export function createApi({
         throw err;
       }
     });
+  }
+
+  // The version a Google Cloud router is upgraded to by the manager, or the 409 that says why it is not (the verdict's
+  // sentence, the command in it). The router is asked now, whatever the views keep; one that cannot answer fails the request.
+  async function googleUpgradeTarget(router: Router): Promise<string> {
+    const refuse = (verdict: GoogleUpgradeVerdict & { possible: false }, version: string | null | undefined) => new HttpError(409, 'conflict', verdict.text ?? `router ${router.name} is up to date: it runs ${version}`);
+    const alone = upgradeVerdict(router, null, null);
+    if (!alone.possible && alone.reason === 'no-release') throw refuse(alone, null);
+    if (routerTooOld(router.installed?.version ?? '')) {
+      const old = upgradeVerdict(router, router.installed?.version, null);
+      if (!old.possible) throw refuse(old, router.installed?.version);
+    }
+    const { answer, version } = await askUpgrade(router);
+    const verdict = upgradeVerdict(router, version ?? router.installed?.version, answer);
+    if (!verdict.possible) throw refuse(verdict, version ?? router.installed?.version);
+    return verdict.to;
   }
 
   // The version a router runs: its last report (or the manager's install or upgrade since), else its own answer; null when
