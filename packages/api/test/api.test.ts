@@ -602,9 +602,10 @@ describe('Google Cloud routers', () => {
       // Up to date, from the version the router answers; the registry's is older.
       const current = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], controller: () => info('0.45.0', { ...ALLOWED, last: { state: 'done', version: '0.45.0' } }) });
       expect((await rowOf(current)).upgrade).toEqual({ possible: false, reason: 'up-to-date', last: { state: 'done', version: '0.45.0' } });
-      // No release names a Google Cloud image (the bundled file until a release writes it), or it names another version.
-      for (const pin of [undefined, { ...PIN, version: '0.44.0' }]) {
-        const m = manager({ ...(pin ? { pin } : {}), routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], controller: () => info('0.44.0', ALLOWED) });
+      // No release names a Google Cloud image (a pin file with no version), or it names another version. The pin is given:
+      // the bundled file is the last release's, which a release rewrites.
+      for (const pin of [{ version: null }, { ...PIN, version: '0.44.0' }]) {
+        const m = manager({ pin, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], controller: () => info('0.44.0', ALLOWED) });
         expect((await rowOf(m)).upgrade).toEqual({ possible: false, reason: 'no-release', last: { state: 'none' }, text: `A Google Cloud router is upgraded with the CLI: ${INSTALL}` });
       }
     });
@@ -628,7 +629,7 @@ describe('Google Cloud routers', () => {
     it('decides a reporting router\'s verdict without a call when the release or its version says: no release, up to date, or a router before the upgrade action', async () => {
       const current = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0' })], summaries: [summary('0.45.0')] });
       expect(await rowOf(current)).toMatchObject({ reporting: true, version: '0.45.0', upgrade: { possible: false, reason: 'up-to-date' } });
-      const unreleased = manager({ routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')] });
+      const unreleased = manager({ pin: { version: null }, routerVersion: '0.45.0', routers: [gcp({ version: '0.44.0' })], summaries: [summary('0.44.0')] });
       expect((await rowOf(unreleased)).upgrade).toEqual({ possible: false, reason: 'no-release', text: `A Google Cloud router is upgraded with the CLI: ${INSTALL}` });
       // Upgraded by the manager since its last report: the registry's version is the one it runs.
       const upgraded = manager({ pin: PIN, routerVersion: '0.45.0', routers: [gcp({ version: '0.45.0', installedAt: new Date(NOW - 1000).toISOString() })], summaries: [summary('0.44.0')] });
