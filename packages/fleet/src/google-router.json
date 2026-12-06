@@ -1,1 +1,9 @@
-{ "version": null }
+{
+  "version": "0.45.0",
+  "digests": {
+    "europe": "sha256:90292b8cd9ff4af851f0552bd1f61a30978736f91d4efed6f14922374c4e1b64",
+    "us": "sha256:46f86541c7772388eb27ee8c4ef398df97566db9a7adf25eefc227e82aae9d2d",
+    "asia": "sha256:90292b8cd9ff4af851f0552bd1f61a30978736f91d4efed6f14922374c4e1b64"
+  },
+  "access": "ed8399fd185c2626783385fde41092706f7e282e4443114cadb4b64151921216"
+}
