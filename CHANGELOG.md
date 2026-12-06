@@ -5,6 +5,16 @@ https://releases.dormeto.com/manager/ (install: https://dormeto.com/get-started.
 member accounts' roles or the delegation policy must be applied again (the access and organization modules, or the AWS
 CLI script, of the same release).
 
+## Unreleased
+
+- **A Google Cloud router upgrades itself when the manager asks (router; the manager's part comes next):** a router
+  installed with `dormeto gcp routers install --with upgrades` holds a new role, `dormetoRouterUpgrade`
+  (`run.services.get`, `run.services.update`, `run.operations.get`), on its own two Cloud Run services only. On the
+  action `upgrade` it updates its waker, then its controller, to Dormeto's public image of a newer release, by digest,
+  and writes the install record. It refuses a release whose install differs (new permissions, grants or resources), a
+  router on its own image, and a router not installed `--with upgrades`: those stay with the CLI. Off by default; the
+  manager gains no permission in the project. Not yet offered by the dashboard.
+
 ## 0.27.0 — 2026-12-06
 
 Router 0.44.0. Access: nothing to apply again (the access and organization modules, the AWS CLI script, the routers'
