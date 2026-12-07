@@ -226,6 +226,8 @@ export interface WorkloadStatus {
   consecutiveFailures?: number;
   nextAttemptAt?: string | null;
   fallbacks?: Fallback[];
+  // The types its instances or VMs are tried with when their own has no capacity, in order (routers 0.46.0); absent with none.
+  fallbackInstanceTypes?: string[];
   wakeCount: number;
   holders: number;
   pendingWake: boolean;

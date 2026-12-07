@@ -294,7 +294,7 @@ function httpStatus(d: Demo, w: DemoWorkload, now: number): WorkloadStatus {
   return {
     workloadId: w.workloadId, name: w.name, description: w.description, tags: { ...w.tags }, can: { wake: true, nap: true }, ...(hibernationOf(d, w, now) ? { hibernation: hibernationOf(d, w, now)! } : {}), ...(row.hibernated ? { hibernated: true as const } : {}), url: row.url, router: { version: router.version, build: router.build }, state: w.state, updatedAt: row.updatedAt,
     awakeSince: row.awakeSince, wakeStartedAt: row.wakeStartedAt, failedAt: row.failedAt, failure: w.failure, consecutiveFailures: w.consecutiveFailures,
-    nextAttemptAt: row.nextAttemptAt ?? null, fallbacks: [], wakeCount: w.wakeCount, holders: w.state === 'WAKING' ? 1 : 0, pendingWake: w.pendingWake, pauses,
+    nextAttemptAt: row.nextAttemptAt ?? null, fallbacks: [], ...(w.fallbackTypes.length ? { fallbackInstanceTypes: [...w.fallbackTypes] } : {}), wakeCount: w.wakeCount, holders: w.state === 'WAKING' ? 1 : 0, pendingWake: w.pendingWake, pauses,
     ...(w.google ? w.google : { targetGroupArn: w.targetGroupArn }), source: w.source, cloud: w.cloud, account: w.account, region: w.region, states7d: row.states7d, costs: row.costs, energy: row.energy,
     ...(w.idleHours7d !== null ? { idleHours7d: w.idleHours7d, requests7d: w.requests7d, ...idleReadAt(d, w) } : {}), drift: w.drift,
     lastRequestAt: lastRequestAt === null ? null : iso(lastRequestAt),

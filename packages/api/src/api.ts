@@ -538,26 +538,34 @@ function nameOf(value: unknown, { required }: { required: boolean }): string | u
 const cloudField = (account: string | undefined) => { const cloud = account ? cloudOf(account) : null; return cloud ? { cloud } : {}; };
 
 
-// What a failed wake does (R7a), checked before the operation starts (the router checks it again at its preview). On Google
-// Cloud the fallback types are Compute Engine machine types, each named once, as the router checks them (router
-// gcp/src/onboarding.mjs's MACHINE_TYPE and fallbackTypesProblems).
+// A workload's fallback types (R7a), as its onboarding and its own settings take them: an ordered list of at most 5 type
+// names of its cloud, an empty one being none. One check and one text for both routes, the router's, which checks them
+// again: on AWS, EC2 instance types (router lambda/src/lib/hibernation.mjs's fallbackTypesProblems); on Google Cloud, Compute
+// Engine machine types, each named once (router gcp/src/onboarding.mjs's MACHINE_TYPE and fallbackTypesProblems: one text for
+// a non-list or a long one, then a bad name, then a repeat). The first problem, or null.
 const INSTANCE_TYPE = /^[a-z][a-z0-9-]*\d[a-z0-9-]*\.[a-z0-9]+$/;
 const MACHINE_TYPE = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
+const FALLBACK_TYPES_MAX = 5;
+function fallbackTypesProblem(types: unknown, cloud: Cloud): string | null {
+  const field = 'settings: fallbackInstanceTypes';
+  if (cloud === 'gcp') {
+    if (!Array.isArray(types) || types.length > FALLBACK_TYPES_MAX) return `${field}: must be a list of at most ${FALLBACK_TYPES_MAX} machine types, such as e2-medium`;
+    const bad = types.find((t) => typeof t !== 'string' || !MACHINE_TYPE.test(t));
+    if (bad !== undefined) return `${field}: ${JSON.stringify(bad)} is not a machine type name`;
+    const twice = types.find((t, i) => types.indexOf(t) !== i);
+    return twice === undefined ? null : `${field}: ${twice} is named twice`;
+  }
+  const listed = Array.isArray(types) && types.length <= FALLBACK_TYPES_MAX && types.every((t) => typeof t === 'string' && INSTANCE_TYPE.test(t));
+  return listed ? null : `${field}: must be a list of at most ${FALLBACK_TYPES_MAX} EC2 instance types, such as t3a.medium`;
+}
+// The first router whose `settings` action takes a workload's fallback types; an earlier one answers them as an unknown setting.
+const FALLBACK_SETTING_SINCE = '0.46.0';
+const FALLBACK_SETTING_UNKNOWN = 'settings: unknown setting fallbackInstanceTypes';
+// What a failed wake does (R7a), checked before the operation starts (the router checks it again at its preview).
 function settingsOfFailures(settings: Record<string, unknown> | undefined, cloud: Cloud = 'aws') {
   const types = settings?.fallbackInstanceTypes;
-  const listed = (pattern: RegExp) => Array.isArray(types) && types.length <= 5 && types.every((t) => typeof t === 'string' && pattern.test(t));
-  if (types !== undefined && cloud === 'gcp') {
-    // The router's split (gcp/src/onboarding.mjs fallbackTypesProblems): one text for a non-list or a long one, then a bad name, then a repeat.
-    const field = 'settings: fallbackInstanceTypes';
-    if (!Array.isArray(types) || types.length > 5) throw new HttpError(400, 'bad_request', `${field}: must be a list of at most 5 machine types, such as e2-medium`);
-    const bad = types.find((t) => typeof t !== 'string' || !MACHINE_TYPE.test(t));
-    if (bad !== undefined || types.some((t) => typeof t !== 'string')) throw new HttpError(400, 'bad_request', `${field}: ${JSON.stringify(bad ?? types.find((t) => typeof t !== 'string'))} is not a machine type name`);
-    const twice = types.find((t, i) => types.indexOf(t) !== i);
-    if (twice !== undefined) throw new HttpError(400, 'bad_request', `${field}: ${twice} is named twice`);
-  }
-  if (types !== undefined && cloud === 'aws' && !listed(INSTANCE_TYPE)) {
-    throw new HttpError(400, 'bad_request', 'settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium');
-  }
+  const problem = types === undefined ? null : fallbackTypesProblem(types, cloud);
+  if (problem) throw new HttpError(400, 'bad_request', problem);
   const retry = settings?.failedRetrySeconds;
   if (retry !== undefined && (!Number.isInteger(retry) || (retry as number) < 10 || (retry as number) > 600)) {
     throw new HttpError(400, 'bad_request', 'settings: failedRetrySeconds: must be a whole number from 10 to 600');
@@ -659,14 +667,17 @@ function defaultsOf(defaults: unknown, cloud: Cloud = 'aws', idle = false, metri
   return defaults as Record<string, unknown>;
 }
 // A workload's settings in a body: hibernate, the levels' settings and its type, each a value or null; its join is on its schedule.
+// Its fallback types (`fallbackInstanceTypes`) are no setting of the levels: a list as its onboarding takes it, checked the same
+// way, an empty one removing them; null is no list.
 // cloud: its router's; kind: its row's (null when the manager has none: the router decides).
 function workloadSettingsOf(body: Record<string, unknown>, cloud: Cloud, kind: Kind | null = null): Record<string, unknown> {
   if (body.joinMinutes !== undefined) throw new HttpError(400, 'bad_request', 'settings: a workload\'s joinMinutes is on its schedule');
   if (!Object.keys(body).length) throw new HttpError(400, 'bad_request', 'a setting is required');
-  const { hibernate, ...rest } = body;
-  const problems = defaultsProblems(rest, { workload: true, cloud, kind, idle: true });
+  const { hibernate, fallbackInstanceTypes, ...rest } = body;
+  const fallback = fallbackInstanceTypes === undefined ? null : fallbackTypesProblem(fallbackInstanceTypes, cloud);
+  const problems = [...defaultsProblems(rest, { workload: true, cloud, kind, idle: true }), ...(fallback ? [fallback] : [])];
   if (problems.length) throw new HttpError(400, 'bad_request', problems.join('; '));
-  return { ...(hibernate === undefined ? {} : { hibernate: hibernateOf(body) }), ...rest };
+  return { ...(hibernate === undefined ? {} : { hibernate: hibernateOf(body) }), ...rest, ...(fallbackInstanceTypes === undefined ? {} : { fallbackInstanceTypes }) };
 }
 // The body of a waiting page write: its page, an object (the validator or the router says what is wrong with it).
 function pageIn(body: Record<string, unknown>): Record<string, unknown> {
@@ -692,9 +703,10 @@ const valueText = (value: unknown, unset: string) => (value === null || value ==
 const defaultsText = (sent: Record<string, unknown> | null, unset: string, before?: Record<string, unknown>) => (sent === null
   ? `defaults ${before ? `${Object.keys(before).join(', ') || 'none'} → ` : ''}${unset}`
   : `defaults ${Object.entries(sent).map(([key, value]) => `${key} ${before ? `${valueText(before[key], unset)} → ` : ''}${valueText(value, unset)}`).join(', ')}`);
-// A workload's settings in the audit, each key sent.
+// A workload's settings in the audit, each key sent; its fallback types by their names, in their order.
 const workloadSettingsText = (settings: Record<string, unknown>) => Object.entries(settings)
-  .map(([key, value]) => (key === 'hibernate' ? hibernateText(value as boolean | null) : `${key} ${valueText(value, 'inherit')}`)).join(', ');
+  .map(([key, value]) => (key === 'hibernate' ? hibernateText(value as boolean | null)
+    : key === 'fallbackInstanceTypes' ? `${key} ${(value as string[]).join(', ') || 'none'}` : `${key} ${valueText(value, 'inherit')}`)).join(', ');
 const joinText = (join: number | null, unset: string) => `joinMinutes ${join === null ? unset : join}`;
 // What the audit keeps of a settings write, each key sent.
 const settingsText = ({ hibernate, joinMinutes, endedWindowDays, defaults }: { hibernate?: boolean | null; joinMinutes?: number | null; endedWindowDays?: number | null; defaults?: Record<string, unknown> | null }, unset: string, defaultsBefore?: Record<string, unknown>) => [
@@ -1378,6 +1390,10 @@ export function createApi({
   async function settingsCall(router: Router, payload: Record<string, unknown>, by: string) {
     try {
       const result = await invoke(router, { action: 'settings', ...payload, by }) as { problems?: string[] } | null;
+      // A workload's fallback types the router does not know: it predates them in its settings (the latest of these versions).
+      if (Array.isArray(result?.problems) && result.problems.includes(FALLBACK_SETTING_UNKNOWN)) {
+        throw new HttpError(409, 'conflict', `router ${router.name} is older than ${FALLBACK_SETTING_SINCE}: upgrade it to change a workload's fallback types`);
+      }
       // An idle signal the router does not know: it predates them (standalone workloads, router 0.42.0).
       if (Array.isArray(result?.problems) && result.problems.some((p) => IDLE_SETTING_UNKNOWN.test(p))) throw new HttpError(409, 'conflict', `upgrade the router to ${IDLE_SINCE}`);
       // A setting of the levels the router does not know: it predates them (settings at scale, router 0.37.0).

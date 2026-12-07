@@ -167,3 +167,108 @@ describe('a router\'s and a workload\'s defaults through the router', () => {
     expect(s.calls.at(-1)).toMatchObject({ action: 'settings', workloadId: 'vm-demo', settings: { waitSeconds: 500 } });
   });
 });
+
+// A workload's fallback types after its onboarding (router 0.46.0: its `settings` action takes `fallbackInstanceTypes` on both
+// clouds). The route is the one of its other settings; the name and the check are its onboarding's (operations-api.test.ts
+// compares the two routes' words); the router's problems, its refusal of a Terraform workload and a router that does not know
+// the setting are answered as its other settings' are.
+describe('a workload\'s fallback types through its settings', () => {
+  const ANSWER = (payload: Record<string, unknown>) => ({
+    level: 'workload', settings: payload.settings, hibernation: { hibernate: false, from: 'fallback-types', workload: null, router: null, manager: null }, resolved: { idleMinutes: 15 },
+  });
+  const answering: Invoke = async (_r, payload) => (payload.action === 'settings' ? ANSWER(payload) : null);
+
+  it('sends an AWS workload\'s list to its router as it is, alone or with its other settings, operators may; the router\'s answer is the route\'s; audited by its types', async () => {
+    const s = setup({ invoke: answering });
+    const res = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { fallbackInstanceTypes: ['t3a.medium', 'm5.large'] }));
+    expect([res.statusCode, json(res)]).toEqual([200, ANSWER({ settings: { fallbackInstanceTypes: ['t3a.medium', 'm5.large'] } })]);
+    expect(s.calls.at(-1)).toEqual({ action: 'settings', workloadId: 'shop', settings: { fallbackInstanceTypes: ['t3a.medium', 'm5.large'] }, by: 'dmt-operator@example.com' });
+    expect(s.audit.at(-1)).toMatchObject({ action: 'workload-settings', target: 'dmt-dev/shop', result: 'fallbackInstanceTypes t3a.medium, m5.large' });
+    // An empty list removes them; beside other settings in one call, each sent.
+    const more = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { hibernate: true, idleMinutes: 45, fallbackInstanceTypes: [] }));
+    expect(more.statusCode).toBe(200);
+    expect(s.calls.at(-1)).toMatchObject({ action: 'settings', workloadId: 'shop', settings: { hibernate: true, idleMinutes: 45, fallbackInstanceTypes: [] } });
+    expect(s.audit.at(-1)).toMatchObject({ result: 'hibernate on, idleMinutes 45, fallbackInstanceTypes none' });
+    expect((await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-viewer', { fallbackInstanceTypes: [] }))).statusCode).toBe(403);
+  });
+
+  it('sends a Google Cloud workload\'s machine types the same way', async () => {
+    const s = setup({ google: true, invoke: answering });
+    const res = await s.api(event('PUT', `/api/workloads/${GCP}/vm-demo/settings`, 'dmt-operator', { fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'] }));
+    expect([res.statusCode, json(res).settings]).toEqual([200, { fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'] }]);
+    expect(s.calls.at(-1)).toMatchObject({ action: 'settings', workloadId: 'vm-demo', settings: { fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'] }, by: 'dmt-operator@example.com' });
+    expect(s.audit.at(-1)).toMatchObject({ target: `${GCP}/vm-demo`, result: 'fallbackInstanceTypes e2-standard-2, e2-medium' });
+  });
+
+  it('refuses a list that is not one of at most 5 types of its cloud before any call, null too, with its other settings\' problems', async () => {
+    const s = setup({ google: true });
+    const aws = 'settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium';
+    for (const value of [null, 't3a.medium', ['t3a.medium', 'not a type'], ['e2-medium'], ['a1.b', 'a2.b', 'a3.b', 'a4.b', 'a5.b', 'a6.b']]) {
+      const res = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { fallbackInstanceTypes: value }));
+      expect([res.statusCode, json(res)], JSON.stringify(value)).toEqual([400, { error: 'bad_request', message: aws }]);
+    }
+    const field = 'settings: fallbackInstanceTypes';
+    for (const [value, message] of [
+      [null, `${field}: must be a list of at most 5 machine types, such as e2-medium`], ['e2-medium', `${field}: must be a list of at most 5 machine types, such as e2-medium`],
+      [['t3a.medium'], `${field}: "t3a.medium" is not a machine type name`], [['e2-medium', 'e2-medium'], `${field}: e2-medium is named twice`],
+    ] as const) {
+      const res = await s.api(event('PUT', `/api/workloads/${GCP}/vm-demo/settings`, 'dmt-operator', { fallbackInstanceTypes: value }));
+      expect([res.statusCode, json(res)], JSON.stringify(value)).toEqual([400, { error: 'bad_request', message }]);
+    }
+    const both = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { idleMinutes: 2, fallbackInstanceTypes: 'x' }));
+    expect([both.statusCode, json(both).message]).toEqual([400, `idleMinutes: must be a whole number from 5 to 1440; ${aws}`]);
+    expect(s.calls).toEqual([]);
+  });
+
+  it('answers the router\'s problems as a 400, each named (Google Cloud\'s checks of the workload\'s VMs), and audits them', async () => {
+    const problems = [
+      'fallback machine type e2-medium does not exist in zone europe-west2-b, where VM vm-a is: name a type of that zone',
+      'fallback machine types are for VMs of unmanaged instance groups: a managed group\'s machine type is its template\'s',
+    ];
+    const s = setup({ google: true, invoke: async (_r, payload) => (payload.action === 'settings' ? { problems } : null) });
+    const res = await s.api(event('PUT', `/api/workloads/${GCP}/vm-demo/settings`, 'dmt-operator', { fallbackInstanceTypes: ['e2-medium'] }));
+    expect([res.statusCode, json(res)]).toEqual([400, { error: 'bad_request', message: problems.join('; ') }]);
+    expect(s.audit.at(-1)).toMatchObject({ action: 'workload-settings', result: `error: ${problems.join('; ')}` });
+  });
+
+  it('answers a Terraform workload\'s refusal as a 409 in the router\'s words, which name the module\'s variable', async () => {
+    const message = 'workload shop was written by Terraform: set fallback_instance_types in its workload module';
+    const { RouterError } = await import('../src/api.js');
+    const s = setup({ invoke: async () => { throw new RouterError(message, 'conflict'); } });
+    const res = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { fallbackInstanceTypes: ['t3a.medium'] }));
+    expect([res.statusCode, json(res)]).toEqual([409, { error: 'conflict', message }]);
+  });
+
+  it('says a router that does not know the setting is too old for it, on both clouds, before any other setting it does not know', async () => {
+    const old: Invoke = async (_r, payload) => (payload.action === 'settings' ? { problems: Object.keys(payload.settings as object).map((key) => `settings: unknown setting ${key}`) } : null);
+    const s = setup({ google: true, invoke: old });
+    for (const [router, id] of [['dmt-dev', 'shop'], [GCP, 'vm-demo']] as const) {
+      const res = await s.api(event('PUT', `/api/workloads/${router}/${id}/settings`, 'dmt-operator', { fallbackInstanceTypes: [] }));
+      expect([res.statusCode, json(res)]).toEqual([409, { error: 'conflict', message: `router ${router} is older than 0.46.0: upgrade it to change a workload's fallback types` }]);
+    }
+    const both = await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { idleMinutes: 45, fallbackInstanceTypes: ['t3a.medium'] }));
+    expect(json(both).message).toBe('router dmt-dev is older than 0.46.0: upgrade it to change a workload\'s fallback types');
+    // The other settings' answers are as they were.
+    expect(json(await s.api(event('PUT', '/api/workloads/dmt-dev/shop/settings', 'dmt-operator', { idleMinutes: 45 }))).message).toBe('upgrade the router to 0.37.0');
+  });
+
+  it('is a workload\'s own: the organization\'s defaults, a type\'s and a router\'s refuse it as an unknown setting, nothing written or sent', async () => {
+    const s = setup();
+    const types = ['t3a.medium'];
+    const organization = await s.api(event('PUT', '/api/settings/workloads', 'dmt-admin', { defaults: { fallbackInstanceTypes: types } }));
+    expect([organization.statusCode, json(organization).message]).toEqual([400, 'unknown setting fallbackInstanceTypes']);
+    const type = await s.api(event('PUT', '/api/settings/types', 'dmt-admin', { types: [{ ...API_TYPE, settings: { fallbackInstanceTypes: types } }] }));
+    expect([type.statusCode, json(type).message]).toEqual([400, 'type api: settings: unknown setting fallbackInstanceTypes']);
+    const router = await s.api(event('PUT', '/api/routers/dmt-dev/settings', 'dmt-admin', { defaults: { fallbackInstanceTypes: types } }));
+    expect([router.statusCode, json(router).message]).toEqual([400, 'unknown setting fallbackInstanceTypes']);
+    expect([s.store.writes, s.calls]).toEqual([[], []]);
+  });
+
+  it('shows the list on the workload\'s view while the router\'s status has one, absent otherwise', async () => {
+    const status = (types?: string[]): Invoke => async (_r, payload) => (payload.action === 'status' ? { workloadId: payload.workloadId, state: 'AWAKE', fallbacks: [], ...(types ? { fallbackInstanceTypes: types } : {}) } : null);
+    const some = json(await setup({ invoke: status(['t3a.medium', 'm5.large']) }).api(event('GET', '/api/workloads/dmt-dev/shop', 'dmt-viewer')));
+    expect(some.fallbackInstanceTypes).toEqual(['t3a.medium', 'm5.large']);
+    const none = json(await setup({ invoke: status() }).api(event('GET', '/api/workloads/dmt-dev/shop', 'dmt-viewer')));
+    expect([none.state, 'fallbackInstanceTypes' in none]).toEqual(['AWAKE', false]);
+  });
+});

@@ -118,7 +118,7 @@ const BEHAVIOUR: { file: string; text: string; why: string }[] = [
   { file: 'access.ts', text: 'if (isGoogle(row.account))', why: 'a project\'s line is the API\'s reasons as given (they name what is missing and the connect command), an account\'s is made from its roles' },
   { file: 'components/OnboardDialog.vue', text: 'props.kubernetes || gcp.value ? null : terraformSnippet(props.backendKind, fallbackTypes.value.length > 0)', why: 'the lines its Terraform keeps: an AWS candidate\'s only' },
   { file: 'components/OnboardDialog.vue', text: '<template v-else-if="gcp">', why: 'what onboarding changes: Google Cloud\'s two steps (the waker in the URL map, the tag it binds) against AWS\'s one' },
-  { file: 'components/OnboardDialog.vue', text: 'gcp.value ? MACHINE_TYPE : INSTANCE_TYPE', why: 'the pattern of a fallback type: a Compute Engine machine type, an EC2 instance type' },
+  { file: 'fallback-types.ts', text: "cloud === 'gcp' ? MACHINE_TYPE : INSTANCE_TYPE", why: 'the pattern of a fallback type: a Compute Engine machine type, an EC2 instance type' },
   {
     file: 'components/OnboardDialog.vue', text: "gcp.value ? { kind: 'cloudsql-instance', id: d } : d.startsWith('cluster:') ? { kind: 'rds-cluster', id: d.slice(8) } : { kind: 'rds-instance', id: d }",
     why: 'the companion databases sent: Cloud SQL instances, or RDS instances and Aurora clusters',

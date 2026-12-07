@@ -2,18 +2,21 @@
 // A manager workload's own settings (settings at scale design §9): each one empty to inherit (the field says the value it
 // gets now and from where) or its own value; its wake mode and type alike; its own rules as JSON. Sends only what changed.
 // A standalone workload's (vision standalone workloads design §4): its idle window, wake timeout, type and idle signals, no
-// waker's setting.
+// waker's setting. Its fallback types (routers 0.46.0), in the onboarding dialog's field, for the kinds the onboarding offers.
 import { computed, ref, watch } from 'vue';
 import { mdiTuneVariant } from '@mdi/js';
 import { formOf, settingRows, settingsChanges, sourceText, typeText, type SettingsForm } from '../settings';
 import type { IdleSettings, WorkloadStatus } from '../types';
 import { idleChanges, idleFormOf, standaloneSettingRows, standaloneValue, type IdleForm } from '../idle-settings';
 import IdleSignalsFields from './IdleSignalsFields.vue';
+import { fallbackTypesOf, fallbackTypesRule, fallbackTypesText, takesFallbackTypes } from '../fallback-types';
+import FallbackTypesField from './FallbackTypesField.vue';
 import { rowCloud } from '../format';
 import InfoTip from './InfoTip.vue';
 
 const props = withDefaults(defineProps<{
-  modelValue: boolean; subject: string; status: Pick<WorkloadStatus, 'settings' | 'wakeMode' | 'settingsFrom' | 'type' | 'noWakeRules' | 'wakeRules' | 'kind' | 'cloud' | 'account'>;
+  modelValue: boolean; subject: string;
+  status: Pick<WorkloadStatus, 'settings' | 'wakeMode' | 'settingsFrom' | 'type' | 'noWakeRules' | 'wakeRules' | 'kind' | 'cloud' | 'account'> & Partial<Pick<WorkloadStatus, 'backends' | 'fallbackInstanceTypes'>>;
   types?: string[]; saving?: boolean; error?: string;
 }>(), { types: () => [], saving: false, error: '' });
 const emit = defineEmits<{ 'update:modelValue': [boolean]; submit: [Record<string, unknown>] }>();
@@ -27,12 +30,22 @@ const ownIdle = (key: keyof IdleSettings) => props.status.settingsFrom?.[key] ==
 const cloud = computed(() => rowCloud(props.status));
 const idleInitial = ref<IdleForm>(idleFormOf(props.status.settings, ownIdle, cloud.value));
 const idle = ref<IdleForm>(JSON.parse(JSON.stringify(idleInitial.value)) as IdleForm);
+// Its fallback types, as the field's text; offered as its onboarding offers them: a standalone workload's by its own resource
+// (not a companion database), an HTTP one's by its cloud and its Kubernetes backend.
+const fallbacks = ref(fallbackTypesText(props.status.fallbackInstanceTypes));
+const takesFallbacks = computed(() => {
+  const backends = props.status.backends ?? [];
+  if (!standalone.value) return takesFallbackTypes({ cloud: cloud.value, kubernetes: backends.some((b) => b.kind === 'k8s') });
+  const own = backends.find((b) => !b.companion);
+  return Boolean(own) && takesFallbackTypes({ resource: own!.kind, cloud: cloud.value });
+});
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   initial.value = formOf(props.status);
   form.value = { ...initial.value };
   idleInitial.value = idleFormOf(props.status.settings, ownIdle, cloud.value);
   idle.value = JSON.parse(JSON.stringify(idleInitial.value)) as IdleForm;
+  fallbacks.value = fallbackTypesText(props.status.fallbackInstanceTypes);
   problem.value = '';
 });
 // What an idle signal gets when empty.
@@ -70,7 +83,12 @@ function save() {
   const { changes, problem: found } = settingsChanges(initial.value, form.value);
   const idleFound = standalone.value ? idleChanges(idleInitial.value, idle.value) : { changes: {}, problem: null };
   Object.assign(changes, idleFound.changes);
-  problem.value = found ?? idleFound.problem ?? '';
+  // The list is sent whole when it changed, an empty one removing it.
+  const types = fallbackTypesOf(fallbacks.value);
+  const listChanged = takesFallbacks.value && types.join() !== (props.status.fallbackInstanceTypes ?? []).join();
+  const listRule = listChanged ? fallbackTypesRule(types, cloud.value) : true;
+  if (listChanged) Object.assign(changes, { fallbackInstanceTypes: types });
+  problem.value = found ?? idleFound.problem ?? (listRule === true ? '' : listRule);
   if (problem.value) return;
   if (!Object.keys(changes).length) {
     emit('update:modelValue', false);
@@ -94,6 +112,7 @@ function save() {
           <v-select v-if="!standalone" v-model="form.wakeMode" data-test="setting-wakeMode" :items="modes" label="Wake mode" density="compact" />
           <v-select v-model="form.type" data-test="setting-type" :items="typeChoices" label="Type" density="compact" />
         </div>
+        <FallbackTypesField v-if="takesFallbacks" v-model="fallbacks" data-test="setting-fallbackInstanceTypes" :cloud="cloud" density="compact" class="mb-4" />
         <template v-if="standalone">
           <div class="dm-eyebrow mt-2 mb-2">Idle signals</div>
           <p class="text-body-small text-medium-emphasis mb-3">It naps when every signal that applies stays under its threshold for its idle window; Off turns an inherited signal off.</p>

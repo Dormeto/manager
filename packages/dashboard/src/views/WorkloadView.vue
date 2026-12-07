@@ -698,6 +698,9 @@ const co2Up = useCountUp(() => energy.value?.co2Kg ?? 0);
           <span v-if="status.source === 'terraform'" class="text-body-small text-medium-emphasis">set them in its workload module</span>
           <v-btn v-else-if="canEditSettings" data-test="edit-settings" :prepend-icon="mdiPencilOutline" variant="text" size="x-small" @click="openSettings">Edit</v-btn>
         </v-card-text>
+        <v-card-text v-if="status.fallbackInstanceTypes?.length" data-test="fallback-types" class="pt-0 text-body-medium">
+          Fallback {{ words.types }} <strong>{{ status.fallbackInstanceTypes.join(', ') }}</strong>
+        </v-card-text>
         <v-card-text v-if="!gcp && status.hibernation && !standalone" data-test="hibernate" class="pt-0 text-body-medium">
           Hibernate: <strong>does not apply</strong> (EC2 instances outside an Auto Scaling group only)
         </v-card-text>

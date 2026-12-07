@@ -37,6 +37,22 @@ CLI script, of the same release).
   one (it is written once when that starts and once when it ends), the others are dated by their account's scan state.
   A share already kept when this version is installed (by 0.28.0 or earlier, which stored no time) is dated by the last
   scan before the upgrade until it is read again, so it can read more recent than it is.
+- **A workload's fallback types after its onboarding:** `PUT /api/workloads/{router}/{id}/settings` takes
+  `fallbackInstanceTypes` on both clouds, with the name and the check its onboarding has (one function for both routes:
+  an ordered list of at most 5 EC2 instance types on AWS, of at most 5 Compute Engine machine types each named once on
+  Google Cloud; the onboarding's texts, a 400 before any router is called), alone or beside the other settings; an empty
+  list removes them. The router has the last word: its problems are the answer's as for the other settings (400; on
+  Google Cloud each VM's zone, series and GPU, a managed group and GKE pods), and a workload Terraform wrote is a 409 in
+  its words (`workload shop was written by Terraform: set fallback_instance_types in its workload module`). A router
+  that does not know the setting yet answers it as an unknown one, which the API says as a 409: `router <name> is older
+  than 0.46.0: upgrade it to change a workload's fallback types`. The workload's view (`GET
+  /api/workloads/{router}/{id}`) carries `fallbackInstanceTypes` while the workload has some, as its router's status
+  does. The organization's defaults, a type and a router's defaults refuse it as before (`unknown setting
+  fallbackInstanceTypes`): the list is a workload's. In the dashboard, a workload's settings dialog has the onboarding
+  dialog's field (Fallback instance types, machine types on Google Cloud) for the workloads the onboarding offers it for
+  (an HTTP workload but AWS's Kubernetes ones, a standalone instance or group), an empty field removing the list, and
+  the workload's settings say the list; the demo does the same. The audit log's `workload-settings` line names the list
+  (`fallbackInstanceTypes t3a.medium, m5.large`, or `none`).
 - **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
   a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
   the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check keeps on
@@ -61,6 +77,13 @@ CLI script, of the same release).
   failure (throttling, a missing permission, an undo left incomplete) stays a Lambda error. A `databases` entry without
   an `id` is refused (`databases: an entry needs an id: the RDS instance or cluster identifier`), never read as the
   region's first RDS instance.
+- **Fallback types after the onboarding (router):** the `settings` action of a workload takes `fallbackInstanceTypes` on
+  both clouds, an ordered list of at most 5 types, an empty list removing them, checked by the functions its onboarding
+  uses and refused in its words (`problems`, nothing written): on AWS the list's form; on Google Cloud its form, then
+  each VM's zone, series and GPU, a managed group and GKE pods refused. It is written where the next wake reads it, for
+  a sleeping workload as for an awake one; a workload Terraform wrote is refused (`set fallback_instance_types in its
+  workload module`). `status` answers `fallbackInstanceTypes` while the workload has some, on both clouds. The Google
+  Cloud router's role gains nothing: the reads are the onboarding's.
 
 ## 0.28.0 — 2026-12-06
 

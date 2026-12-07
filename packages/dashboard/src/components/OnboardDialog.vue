@@ -17,6 +17,8 @@ import { terraformSnippet } from '../terraform';
 import type { ResourceKind } from '@dormeto/discovery/types';
 import { idleChanges, idleFormOf, type IdleForm } from '../idle-settings';
 import IdleSignalsFields from './IdleSignalsFields.vue';
+import { fallbackTypesOf, fallbackTypesRule, takesFallbackTypes } from '../fallback-types';
+import FallbackTypesField from './FallbackTypesField.vue';
 
 // On Google Cloud (`cloud`): the candidate's labels come in `awsTags` (the candidate's `tags`), and `routers` are the project's routers
 // of 0.40.0 and later a `global` candidate may go through, null while they are read (Onboard waits). One is asked for when
@@ -66,18 +68,14 @@ function copyAws() {
   tagRows.value = rowsOf({ ...tags, ...tagsOf(tagRows.value) });
   copyNote.value = left ? `${left} ${words.value.tag}${left === 1 ? '' : 's'} left out: reserved or with characters the tags do not allow.` : '';
 }
-const INSTANCE_TYPE = /^[a-z][a-z0-9-]*\d[a-z0-9-]*\.[a-z0-9]+$/;
-// The router's pattern for a Compute Engine machine type.
-const MACHINE_TYPE = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
-const fallbackTypes = computed(() => fallbacks.value.split(',').map((t) => t.trim()).filter(Boolean));
+const fallbackTypes = computed(() => fallbackTypesOf(fallbacks.value));
 // A standalone resource has no Terraform lines to keep (no rule nor waker is added).
 const noTerraform = computed(() => Boolean(props.resource));
 const terraform = computed(() => (noTerraform.value ? null : props.kubernetes || gcp.value ? null : terraformSnippet(props.backendKind, fallbackTypes.value.length > 0)));
 // Fallback types for EC2 capacity: an instance's outside a group, or a group's; hibernation: an instance's outside a group.
-const takesFallbacks = computed(() => (props.resource ? props.resource === 'instance' || props.resource === 'asg' : gcp.value || !props.kubernetes));
+const takesFallbacks = computed(() => takesFallbackTypes({ resource: props.resource, cloud: props.cloud, kubernetes: Boolean(props.kubernetes) }));
 const takesHibernate = computed(() => (props.resource ? props.resource === 'instance' : gcp.value || !props.kubernetes));
-const fallbackRule = () => (fallbackTypes.value.length <= 5 && new Set(fallbackTypes.value).size === fallbackTypes.value.length && fallbackTypes.value.every((t) => (gcp.value ? MACHINE_TYPE : INSTANCE_TYPE).test(t)))
-  || words.value.fallbacksRule;
+const fallbackRule = () => fallbackTypesRule(fallbackTypes.value, props.cloud);
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   name.value = props.defaultName ?? '';
@@ -214,7 +212,7 @@ function submit() {
           :hint="routers?.length ? (resource ? 'The project has several routers and none in the resource\'s region: this one serves the workload' : 'The project has several routers: this one serves the workload (a global load balancer has no region of its own)') : `No router of the project is ${GOOGLE_ROUTER_MINIMUM} or later: upgrade one with dormeto gcp routers install`" />
         <v-text-field v-model="databases" :label="words.databasesLabel" :hint="words.databasesHint" persistent-hint />
         <!-- Fallback types and hibernation: on Google Cloud always, on AWS but for a Kubernetes candidate. -->
-        <v-text-field v-if="takesFallbacks" v-model="fallbacks" :label="`Fallback ${words.types} (optional)`" :rules="[fallbackRule]" class="mt-4" :hint="words.fallbacksHint" persistent-hint />
+        <FallbackTypesField v-if="takesFallbacks" v-model="fallbacks" :cloud="cloud" optional class="mt-4" />
         <v-select v-if="takesHibernate" v-model="hibernate" :label="words.hibernate" class="mt-4" persistent-hint
           :items="[{ title: 'Inherit the default', value: 'inherit' }, { title: 'On', value: 'on' }, { title: 'Off', value: 'off' }]" :hint="words.hibernateHint" />
         <template v-if="session.isAdmin">

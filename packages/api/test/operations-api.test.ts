@@ -392,6 +392,26 @@ describe('onboarding on Google Cloud', () => {
     expect((await s.api(onboard({ candidateId: SERVICE, settings: { fallbackInstanceTypes: ['e2-medium'] }, databases: [{ kind: 'cloudsql-instance', id: 'db-1' }] }))).statusCode).toBe(202);
   });
 
+  // One check and one text for a workload's fallback types, whichever route takes them: its onboarding's `settings`, or its own
+  // settings once onboarded (PUT /workloads/{router}/{id}/settings).
+  it('refuses fallback types in a workload\'s settings as its onboarding refuses them, in the same words, on each cloud, no router called', async () => {
+    const s = await googleSetup({ installed: [registered('europe-west2')] });
+    const six = (suffix: string) => Array.from({ length: 6 }, (_, i) => `e${i + 2}${suffix}`);
+    const cases: [string, string, string, unknown[]][] = [
+      [TG, 'dmt-dev', 'shop', [null, 't3a.medium', ['t3a medium'], ['e2-medium'], [7], six('.large')]],
+      [SERVICE, `dmtr-${PROJECT}-europe-west2`, 'dmt-demo-app', [null, 'e2-medium', ['t3a.medium'], ['e2-medium', 7], ['e2-medium', 'e2-medium'], six('-medium')]],
+    ];
+    for (const [candidateId, router, workloadId, values] of cases) {
+      for (const fallbackInstanceTypes of values) {
+        const onboarding = await s.api(onboard({ candidateId, settings: { fallbackInstanceTypes } }));
+        const settings = await s.api(event('PUT', `/api/workloads/${router}/${workloadId}/settings`, 'dmt-operator', { fallbackInstanceTypes }));
+        expect([settings.statusCode, json(settings)], `${router} ${JSON.stringify(fallbackInstanceTypes)}`).toEqual([onboarding.statusCode, json(onboarding)]);
+        expect([onboarding.statusCode, json(onboarding).error, json(onboarding).message.startsWith('settings: fallbackInstanceTypes: ')]).toEqual([400, 'bad_request', true]);
+      }
+    }
+    expect([s.created, s.calls]).toEqual([[], []]);
+  });
+
   it('a project number Google refuses to read answers 502 with Google\'s words, and starts nothing', async () => {
     const { GoogleError } = await import('@dormeto/google');
     const s = await googleSetup({ refused: new GoogleError({ status: 403, reason: 'IAM_PERMISSION_DENIED', host: 'cloudresourcemanager.googleapis.com', message: 'Permission \'resourcemanager.projects.get\' denied' }) });

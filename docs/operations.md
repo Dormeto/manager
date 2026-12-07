@@ -318,7 +318,12 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   `aws_chatbot_teams_channel_configuration` with `sns_topic_arns`, or the console) receives the chat body.
 - **Dashboard and API:** the workload view shows the last failure, the failures in a row, the next attempt and the
   fallback instance types in use; the state chip's tooltip the last failure; the Alerts card links to the workload.
-  Onboarding takes `fallbackInstanceTypes` (at most 5) and `failedRetrySeconds` (10 to 600), checked by the API.
+  Onboarding takes `fallbackInstanceTypes` (at most 5) and `failedRetrySeconds` (10 to 600), checked by the API. A
+  workload's settings (`PUT /api/workloads/{router}/{id}/settings`, the workload view's settings dialog) take the list
+  afterwards, on both clouds, with the onboarding's check and texts: sent whole, in order, an empty one removing it. The
+  router checks it again and has the last word (its `problems` are a 400, a workload Terraform wrote a 409); a router
+  that does not know the setting gets `router <name> is older than 0.46.0: upgrade it to change a workload's fallback
+  types` (409). The workload's view answers `fallbackInstanceTypes` while it has some.
 - **Access:** fallback instance types need `ec2:ModifyInstanceAttribute` in DmtRouterBoundary (router 0.25.0's
   `router-boundary.json`): apply the access module or the AWS CLI script of 0.5.0 again in every member account.
 

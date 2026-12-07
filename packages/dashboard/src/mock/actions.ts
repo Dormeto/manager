@@ -3,7 +3,7 @@ import type { Candidate, DiscoveryConfig } from '@dormeto/discovery/types';
 import type { DescriptionInfo, Pause } from '../types';
 import { JOIN_PROBLEM, isEndedDays, isJoinMinutes } from '../schedule';
 import { AVAILABLE, GOOGLE_AVAILABLE } from './fixtures';
-import { putRouterDefaults, putWorkloadLevels } from './levels';
+import { knowsLevels, putRouterDefaults, putWorkloadLevels } from './levels';
 import { descriptionProblem } from '@dormeto/fleet/description';
 import { groupNameProblem, tagsProblem } from '../tags';
 import { grantRowsProblem } from '../groups';
@@ -173,9 +173,8 @@ function startGoogleOnboarding(d: Demo, c: Candidate, body: Body, name: string |
   const bad = databases.find((x) => x.kind !== 'cloudsql-instance');
   if (bad) fail(400, 'bad_request', `databases: ${bad.kind} is not a Cloud SQL instance (cloudsql-instance)`);
   const types = (body.settings as { fallbackInstanceTypes?: unknown } | undefined)?.fallbackInstanceTypes;
-  if (types !== undefined && (!Array.isArray(types) || types.length > 5 || new Set(types).size !== types.length || types.some((t) => typeof t !== 'string' || !/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/.test(t)))) {
-    fail(400, 'bad_request', 'settings.fallbackInstanceTypes: at most 5 Compute Engine machine types, each once, for example e2-medium');
-  }
+  const typesProblem = types === undefined ? null : fallbackTypesProblem(types, 'gcp');
+  if (typesProblem) fail(400, 'bad_request', typesProblem);
   const vm = c.backend?.kind === 'asg' ? 'a managed instance group' : 'a VM';
   const op: Omit<DemoOperation, 'applied'> = {
     id, type: 'onboard', target: { account: c.account, region: router.region, router: router.name, backendService: service, urlMap, projectNumber: '1034397096264' },
@@ -672,13 +671,36 @@ export function setRouterSettings(d: Demo, router: DemoRouter, body: Body, now: 
   });
 }
 
+// A list of fallback types the API refuses, in its words for the workload's cloud (the API's fallbackTypesProblem).
+function fallbackTypesProblem(types: unknown, cloud: string | undefined): string | null {
+  const field = 'settings: fallbackInstanceTypes';
+  if (cloud !== 'gcp') {
+    const listed = Array.isArray(types) && types.length <= 5 && types.every((t) => typeof t === 'string' && /^[a-z][a-z0-9-]*\d[a-z0-9-]*\.[a-z0-9]+$/.test(t));
+    return listed ? null : `${field}: must be a list of at most 5 EC2 instance types, such as t3a.medium`;
+  }
+  if (!Array.isArray(types) || types.length > 5) return `${field}: must be a list of at most 5 machine types, such as e2-medium`;
+  const bad = types.find((t) => typeof t !== 'string' || !/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/.test(t));
+  if (bad !== undefined) return `${field}: ${JSON.stringify(bad)} is not a machine type name`;
+  const twice = types.find((t, i) => types.indexOf(t) !== i);
+  return twice === undefined ? null : `${field}: ${twice} is named twice`;
+}
+
 export function setWorkloadSettings(d: Demo, router: string, id: string, body: Body, now: number) {
   const w = workloadOf(d, router, id);
   if (body.joinMinutes !== undefined) fail(400, 'bad_request', 'settings: a workload\'s joinMinutes is on its schedule');
-  // Settings at scale (router 0.37.0): its own settings and type.
+  // Settings at scale (router 0.37.0): its own settings and type; its fallback types (router 0.46.0; the demo's routers that
+  // know the levels take them), checked as the API checks them, before anything is written.
   if (Object.keys(body).some((key) => key !== 'hibernate')) {
     return audited(d, 'workload-settings', `${router}/${id}`, () => {
-      putWorkloadLevels(d, w, body);
+      const { fallbackInstanceTypes: types, ...levels } = body;
+      if (types !== undefined) {
+        const problem = fallbackTypesProblem(types, w.cloud);
+        if (problem) fail(400, 'bad_request', problem);
+        if (!knowsLevels(d.routers.find((r) => r.name === router)!.version)) fail(409, 'conflict', `router ${router} is older than 0.46.0: upgrade it to change a workload's fallback types`);
+        if (w.source === 'terraform') fail(409, 'conflict', `workload ${id} was written by Terraform: set fallback_instance_types in its workload module`);
+      }
+      if (Object.keys(levels).some((key) => key !== 'hibernate')) putWorkloadLevels(d, w, levels);
+      if (types !== undefined) w.fallbackTypes = [...types as string[]];
       return { result: Object.keys(body).join(', '), response: { level: 'workload', settings: body } };
     });
   }
