@@ -9,7 +9,7 @@ import type { Failure } from '../failures';
 import type { Day, Schedule } from '../schedule';
 import type { Me } from '../stores/session';
 import type { Favicon, StoredPage } from '../waiting-page';
-import type { ClusterCheck, DescriptionInfo, Exclusion, HistoryEntry, OperationType, Pause, Rule, SavingsSettings, Settings, StoppedItem } from '../types';
+import type { ClusterCheck, DescriptionInfo, Exclusion, HistoryEntry, OffboardResult, OperationType, Pause, Rule, SavingsSettings, Settings, StoppedItem } from '../types';
 import {
   AVAILABLE, EC2_PRICES, GOOGLE_PIN, PREVIOUS, FARGATE_PRICES, RDS_PRICES, TIME_ZONES, type BackendSpec, type CandidateSpec, type RouterSpec, type State, type WorkloadSpec,
 } from './fixtures';
@@ -137,6 +137,7 @@ export interface DemoOperation {
   createdAt: number;
   steps: PlannedStep[];
   error?: string;
+  result?: OffboardResult; // what a forced offboarding left down, shown once it succeeded
   effect?: (at: number) => void;
   applied: boolean;
 }

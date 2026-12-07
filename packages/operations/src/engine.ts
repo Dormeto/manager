@@ -2,14 +2,14 @@
 // time by the Step Functions workflow (`next` until done, waiting as asked), each step idempotent; `fail` releases what the
 // operation holds. Steps act in the target account and region through `target` (DmtCommandRole).
 import { GoogleError, tagTargets, type TagTarget, type Tags } from '@dormeto/google';
-import { cloudOf, googlePath, googleServicePath, googleUpgrade, installCommand, isAccount, isRegion, routerTooOld, tooOldText, type GooglePinFile, type GoogleUpgradeAnswer } from '@dormeto/fleet/clouds';
+import { FORCE_AND_FALLBACKS_ROUTER, cloudOf, googlePath, googleServicePath, googleUpgrade, installCommand, isAccount, isRegion, routerTooOld, tooOldText, type GooglePinFile, type GoogleUpgradeAnswer } from '@dormeto/fleet/clouds';
 import { googlePin as releasedGooglePin } from '@dormeto/fleet/google-pin';
 import { GOOGLE_CALL_MS } from '@dormeto/fleet/router-call';
 import { RESOURCE_KIND_TEXT, STANDALONE_ROUTER, STANDALONE_ROUTERS } from '@dormeto/fleet/idle-signals';
 import { exclusionCriterion, isStandalone, matches, restatus, type AnyCandidate, type Candidate, type DiscoveryStore, type Exclusion, type StandaloneCandidate, GOOGLE_RESOURCE_PATH, notListed, standaloneOnboardRefusal } from '@dormeto/discovery';
 import { fill, type Blueprint } from './blueprint.js';
 import { INSTALL_STEPS, RetryLater, TRANSIENT, UNINSTALL_STEPS, type InstallStep, type StepResult, type UninstallStep, type createInstaller } from './installer.js';
-import type { Operation, Records, WorkflowType } from './records.js';
+import type { LeftBackend, OffboardResult, Operation, Records, WorkflowType } from './records.js';
 import { ClusterAccessDenied, ensureClusterAccess, removeClusterAccess, type EksPort } from './cluster-access.js';
 import { KubeProxyAccessDenied, ensureKubernetesProxies, proxiesOf, removeKubernetesProxies, unrecordedKubernetesProxies, type KubeProxyPorts, type ProxyRecord } from './kube-proxies.js';
 
@@ -121,7 +121,8 @@ const PLANS: Record<WorkflowType, string[]> = {
   'uninstall-router': ['find router', 'lock router', 'mark uninstalling', 'check empty', 'remove access entries', 'remove kubernetes proxies', ...uninstallSteps, 'unregister router'],
   // The slot before the load balancer's lock: an operation waiting for a slot holds no lock others wait for.
   onboard: ['find router', 'lock router', ...installSteps, 'register router', ...clusterSteps, 'slot', 'lock load balancer', 'preview', 'onboard', 'verify', 'candidate'],
-  // Paused first (that wakes an asleep workload): no nap starts or commits while the instrumentation goes.
+  // Paused first (that wakes an asleep workload): no nap starts or commits while the instrumentation goes. Forced (its input's
+  // `force: true`), a workload that is down is not woken: no pause, no wait, and the router leaves its backends down.
   offboard: ['locate', 'slot', 'lock load balancer', 'pause', 'wait awake', 'offboard', 'candidate'],
   // Exclusions (scale design §6): the API answers at once; their workloads are paused or resumed here, in batches.
   exclude: ['pause workloads'],
@@ -172,6 +173,49 @@ const withPauses = (recorded: Pause[] = [], added: Pause[]) => {
 };
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+// A forced offboarding (router README, "A forced offboarding"; Google Cloud's `force`): the operation's input has `force: true`, the
+// boolean. A workload the locate found down is not woken (no pause, no wait): the router takes it as it is and leaves its backends
+// down. One found awake is offboarded as without it, paused first.
+const forceOf = (op: Operation) => (op.input.force === true ? { force: true } : {});
+const forcedDown = (op: Operation) => op.input.force === true && typeof op.context.state === 'string' && op.context.state !== 'AWAKE';
+const notWoken = (op: Operation) => `forced: it is ${op.context.state} and is not woken`;
+// What an AWS router from before the forced offboarding answers a workload that is down, with or without `force`.
+const UNFORCED = /^cannot offboard .+: it is [A-Z]+, wake it first$/;
+// What a wake that does not come is told, after the Google Cloud router's words for its own (gcp/src/onboarding.mjs's awaken).
+const FORCE_ADVICE = 'fix that and try again, or offboard with force, which leaves its backends down';
+// A backend the Google Cloud router left down, from its configuration, as its status names it (gcp/src/actions.mjs's kinds).
+const GOOGLE_KINDS: Record<string, string> = { vm: 'instance', mig: 'asg', cloudsql: 'cloudsql-instance', pods: 'k8s' };
+const GOOGLE_LEFT: Record<string, string> = { instance: 'VM', asg: 'managed instance group', 'cloudsql-instance': 'Cloud SQL instance' };
+function googleLeft(backend: Record<string, unknown>): LeftBackend {
+  const kind = GOOGLE_KINDS[String(backend.kind)] ?? String(backend.kind);
+  return { kind, ...(typeof backend.name === 'string' ? { id: backend.name } : {}), ...(typeof backend.location === 'string' ? { location: backend.location } : {}) };
+}
+const googleLeftText = (b: LeftBackend) => `${GOOGLE_LEFT[b.kind] ?? b.kind} ${b.location ? `${b.location}/` : ''}${b.id ?? ''}`;
+// What the router's offboarding answers besides its steps is kept on the operation (`result`: `left`, `notGivenBack`, `fallbacks`,
+// each as answered, absent when not) and said after the steps it did. AWS's `notGivenBack` has a sentence for each backend left
+// down, naming it; Google Cloud's names what the router could not give back, its `left` the backends by their configuration.
+function offboarded(op: Operation, answer: { steps?: { name: string; status: string }[]; left?: unknown; notGivenBack?: unknown; fallbacks?: unknown } | null | undefined): string {
+  const google = onGoogle(op.target);
+  const listed = <T>(value: unknown, keep: (x: unknown) => x is T): T[] | undefined => (Array.isArray(value) ? value.filter(keep) : undefined);
+  const isObject = (x: unknown): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+  const isText = (x: unknown): x is string => typeof x === 'string';
+  const isFallback = (x: unknown): x is NonNullable<OffboardResult['fallbacks']>[number] => isObject(x) && isText(x.instance) && isText(x.from) && isText(x.to);
+  const backends = listed(answer?.left, isObject);
+  const left = backends && (google ? backends.map(googleLeft) : backends as LeftBackend[]);
+  const notGivenBack = listed(answer?.notGivenBack, isText);
+  const fallbacks = listed(answer?.fallbacks, isFallback);
+  const result: OffboardResult = { ...(left ? { left } : {}), ...(notGivenBack?.length ? { notGivenBack } : {}), ...(fallbacks?.length ? { fallbacks } : {}) };
+  if (Object.keys(result).length) op.result = result;
+  const down = google ? (left ?? []).map(googleLeftText) : notGivenBack?.length ? notGivenBack : (left ?? []).map((b) => `${b.kind} ${b.id ?? ''}`.trim());
+  return [
+    (answer?.steps ?? []).filter((x) => x.status === 'done').map((x) => x.name).join(', '),
+    ...(down.length ? [`left down: ${down.join(google ? ', ' : '; ')}`] : []),
+    ...(google && notGivenBack?.length ? [`not given back: ${notGivenBack.join('; ')}`] : []),
+    ...(fallbacks?.length ? [`on a fallback type: ${fallbacks.map((f) => `${f.instance} on ${f.to}, its own is ${f.from}`).join(', ')}`] : []),
+  ].filter(Boolean).join('; ');
+}
+
 // The first router that onboards a standalone resource (plan 1's handover: "Not released yet: router 0.42.0").
 const STANDALONE_SINCE = STANDALONE_ROUTER;
 const STANDALONE_SINCE_GCP = STANDALONE_ROUTERS.gcp;
@@ -691,6 +735,7 @@ export function createEngine(deps: EngineDeps) {
     }
     op.context.wakeTimeoutSeconds = status.settings?.wakeTimeoutSeconds ?? 600;
     op.context.name = status.name ?? workloadId;
+    op.context.state = status.state;
     const vms: { zone: string; id: string; name?: string }[] = [];
     const groups: { kind: 'zonal' | 'regional'; location: string; id: string; name?: string }[] = [];
     const databases: { name: string; region: string }[] = [];
@@ -728,12 +773,12 @@ export function createEngine(deps: EngineDeps) {
   async function googleOffboard(op: Operation): Promise<Outcome> {
     let result;
     try {
-      result = await invokeRouter(op, 'onboarder', { action: 'offboard', workloadId: op.target.workloadId, by: op.by });
+      result = await invokeRouter(op, 'onboarder', { action: 'offboard', workloadId: op.target.workloadId, by: op.by, ...forceOf(op) });
     } catch (err) {
       if ((err as { code?: unknown }).code !== 'not_found') throw err;
       return { status: 'done', detail: `the router no longer has workload ${op.target.workloadId}: offboarded already` };
     }
-    return { status: 'done', detail: (result?.steps ?? []).filter((x: { status: string }) => x.status === 'done').map((x: { name: string }) => x.name).join(', ') };
+    return { status: 'done', detail: offboarded(op, result) };
   }
 
   // The tag `dormeto/managed` removed, as the command account, with the value the locate read, from what it kept: one
@@ -1310,6 +1355,7 @@ export function createEngine(deps: EngineDeps) {
         op.context.wakeTimeoutSeconds = status?.settings?.wakeTimeoutSeconds ?? 600;
         // The name people see (routers 0.20.0 and later), for the operation's title.
         op.context.name = status?.name ?? op.target.workloadId;
+        op.context.state = status?.state;
         return { status: 'done', detail: `${op.context.name} ${status?.state}${op.context.resourceMissing ? ', its resource missing' : ''}` };
       }
       case 'lock load balancer': {
@@ -1367,21 +1413,30 @@ export function createEngine(deps: EngineDeps) {
       }
       case 'pause': {
         if (op.context.resourceMissing) return { status: 'skipped', detail: 'its resource is missing: nothing to wake' };
+        if (forcedDown(op)) return { status: 'skipped', detail: notWoken(op) };
         const result = await invokeRouter(op, 'controller', { action: 'pause', workloadId: op.target.workloadId, by: op.by, reason: 'offboarding', keepAsleep: false });
         return { status: 'done', ...(result?.woken?.length ? { detail: 'woken' } : {}) };
       }
       case 'wait awake': {
         if (op.context.resourceMissing) return { status: 'skipped', detail: 'its resource is missing: nothing to wake' };
+        if (forcedDown(op)) return { status: 'skipped', detail: notWoken(op) };
         const status = await invokeRouter(op, 'controller', { action: 'status', workloadId: op.target.workloadId });
         if (status?.state === 'AWAKE') return { status: 'done' };
         const started = Date.parse((op.steps[op.cursor]!.startedAt) ?? iso(now()));
-        if (now() - started > Number(op.context.wakeTimeoutSeconds ?? 600) * 1000 + WAKE_GRACE) throw new Error(`still ${status?.state} after the wake timeout`);
+        if (now() - started > Number(op.context.wakeTimeoutSeconds ?? 600) * 1000 + WAKE_GRACE) throw new Error(`still ${status?.state} after the wake timeout; ${FORCE_ADVICE}`);
         return { status: 'wait', seconds: 15, detail: status?.state };
       }
       case 'offboard': {
         if (onGoogle(op.target)) return googleOffboard(op);
-        const result = await invokeRouter(op, 'onboarder', { action: 'offboard', workloadId: op.target.workloadId, by: op.by });
-        return { status: 'done', detail: (result?.steps ?? []).filter((x: { status: string }) => x.status === 'done').map((x: { name: string }) => x.name).join(', ') };
+        let result;
+        try {
+          result = await invokeRouter(op, 'onboarder', { action: 'offboard', workloadId: op.target.workloadId, by: op.by, ...forceOf(op) });
+        } catch (err) {
+          // A router from before the forced offboarding never reads `force`: it answers what it answers without it.
+          if (op.input.force === true && UNFORCED.test((err as Error).message)) throw new Error(`router ${op.target.router} is older than ${FORCE_AND_FALLBACKS_ROUTER}: upgrade it to offboard with force`);
+          throw err;
+        }
+        return { status: 'done', detail: offboarded(op, result) };
       }
       case 'pause workloads': return pauseExcluded(op);
       case 'resume workloads': return resumeExcluded(op);

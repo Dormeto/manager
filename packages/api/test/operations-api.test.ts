@@ -144,6 +144,62 @@ describe('operations', () => {
     expect(json(res)).toEqual({ error: 'conflict', message: 'another operation is running on this target: op0', operationId: 'op0' });
   });
 
+  // A forced offboarding (router 0.46.0 on AWS): `force: true` in the request, Google Cloud's REST name, kept in the operation's
+  // input; the boolean alone, and a router known to be older refused before any operation starts.
+  it('offboards with force: the boolean true in the operation\'s input, said in the audit; another value is refused, false is no force', async () => {
+    const offboard = { type: 'offboard', router: 'dmt-dev-eu-west-3', workloadId: 'paris' };
+    const s = setup({ installed: [{ ...installedParis, version: '0.46.0' }], answers: '0.46.0' });
+    expect((await s.api(event('POST', '/api/operations', 'dmt-operator', { ...offboard, force: true }))).statusCode).toBe(202);
+    expect(s.created.at(-1)).toEqual(['offboard', { router: 'dmt-dev-eu-west-3', account: MANAGER, region: 'eu-west-3', workloadId: 'paris', force: true }, 'ops@example.com']);
+    expect(s.audit.at(-1)).toMatchObject({ action: 'operation-offboard', target: 'dmt-dev-eu-west-3/paris', result: 'started op1, forced' });
+    expect((await s.api(event('POST', '/api/operations', 'dmt-viewer', { ...offboard, force: true }))).statusCode).toBe(403);
+    for (const force of ['true', 1, null, {}]) {
+      const res = await s.api(event('POST', '/api/operations', 'dmt-operator', { ...offboard, force }));
+      expect([res.statusCode, json(res)], JSON.stringify(force)).toEqual([400, { error: 'bad_request', message: 'force: must be true or false' }]);
+    }
+    expect(s.created).toHaveLength(1);
+    // False is no force: no field in the input, and the router's version is not read.
+    s.calls.length = 0;
+    expect((await s.api(event('POST', '/api/operations', 'dmt-operator', { ...offboard, force: false }))).statusCode).toBe(202);
+    expect(s.created.at(-1)![1]).toEqual({ router: 'dmt-dev-eu-west-3', account: MANAGER, region: 'eu-west-3', workloadId: 'paris' });
+    expect([s.calls, s.audit.at(-1)!.result]).toEqual([[], 'started op1']);
+  });
+
+  it('refuses a forced offboarding on an AWS router older than the one that knows it (409), from its report or its answer; one whose version is not known goes on', async () => {
+    const forced = { type: 'offboard', router: 'dmt-dev-eu-west-3', workloadId: 'paris', force: true };
+    const message = 'router dmt-dev-eu-west-3 is older than 0.46.0: upgrade it to offboard with force';
+    const old = setup({ installed: [installedParis], answers: '0.45.0' });
+    const res = await old.api(event('POST', '/api/operations', 'dmt-operator', forced));
+    expect([res.statusCode, json(res)]).toEqual([409, { error: 'conflict', message }]);
+    expect(old.created).toEqual([]);
+    // Without force the same router offboards, its version not read.
+    old.calls.length = 0;
+    expect((await old.api(event('POST', '/api/operations', 'dmt-operator', { ...forced, force: undefined }))).statusCode).toBe(202);
+    expect(old.calls).toEqual([]);
+    const summary = { account: MANAGER, region: 'eu-west-3', name: 'dmt-dev', version: '0.45.0', build: 'b', checkSchedule: 'rate(5 minutes)', checkedAt: new Date(NOW - 60_000).toISOString(), durationMs: 1, health: null, pauses: [], counts: {}, check: { checkedAt: new Date(NOW - 60_000).toISOString(), total: 1, received: [0] } };
+    const reporting = setup({ installed: [installedParis], answers: '0.46.0', summaries: [summary] });
+    expect(json(await reporting.api(event('POST', '/api/operations', 'dmt-operator', forced))).message).toBe(message);
+    expect(reporting.calls).toEqual([]);
+    for (const ok of [setup({ installed: [installedParis], answers: '0.46.0' }), setup({ installed: [installedParis], answers: '0.46.0-dev.2' }), setup({ installed: [installedParis], answers: 'unknown' })]) {
+      expect((await ok.api(event('POST', '/api/operations', 'dmt-operator', forced))).statusCode).toBe(202);
+      expect(ok.created.at(-1)![1]).toMatchObject({ force: true });
+    }
+  });
+
+  it('answers what a forced offboarding left down with the operation: its result, and its offboard step\'s detail', async () => {
+    const result = { left: [{ kind: 'instance', id: 'i-0aaa' }], notGivenBack: ['instance i-0aaa is stopped: start it'], fallbacks: [{ instance: 'i-0aaa', from: 't3.medium', to: 't3a.medium' }] };
+    const at = new Date(NOW).toISOString();
+    const done: Operation = {
+      id: 'op9', type: 'offboard', target: { account: MANAGER, region: 'eu-west-3', router: 'dmt-dev-eu-west-3', workloadId: 'paris' }, input: { router: 'dmt-dev-eu-west-3', account: MANAGER, region: 'eu-west-3', workloadId: 'paris', force: true },
+      status: 'succeeded', cursor: 1, holds: { locks: [], slots: [] }, activeKey: 'k', context: { name: 'Paris', state: 'ASLEEP' }, by: 'ops@example.com', createdAt: at, updatedAt: at, finishedAt: at,
+      steps: [{ name: 'offboard', status: 'done', detail: 'restore rules; left down: instance i-0aaa is stopped: start it; on a fallback type: i-0aaa on t3a.medium, its own is t3.medium' }], result,
+    };
+    const { api } = setup({ installed: [installedParis], listed: [done] });
+    const one = json(await api(event('GET', '/api/operations/op9', 'dmt-viewer')));
+    expect([one.result, one.input.force, one.steps[0].detail]).toEqual([result, true, done.steps[0]!.detail]);
+    expect(json(await api(event('GET', '/api/operations', 'dmt-viewer'))).operations[0].result).toEqual(result);
+  });
+
   it('offboards a workload of a router by its name; installs, upgrades and uninstalls routers for administrators only', async () => {
     const { api, created } = setup({ installed: [installedParis] });
     expect((await api(event('POST', '/api/operations', 'dmt-operator', { type: 'offboard', router: 'dmt-dev-eu-west-3', workloadId: 'paris' }))).statusCode).toBe(202);
@@ -434,6 +490,11 @@ describe('onboarding on Google Cloud', () => {
     expect(s.reads).toEqual([['discovery', 'GET', READ]]);
     expect(s.calls).toEqual([]);
     expect(s.audit.at(-1)).toMatchObject({ action: 'operation-offboard', target: `dmtr-${PROJECT}-europe-west2/dmt-demo-app`, result: 'started op1' });
+    // Forced: the same field, the router's action taking it since the manager's floor: no version to read.
+    const again = await googleSetup();
+    const forced = await again.api(event('POST', '/api/operations', 'dmt-operator', { type: 'offboard', router: `dmtr-${PROJECT}-europe-west2`, workloadId: 'dmt-demo-app', force: true }));
+    expect([forced.statusCode, json(forced).operation.input, again.calls]).toEqual([202, { router: `dmtr-${PROJECT}-europe-west2`, account: PROJECT, region: 'europe-west2', workloadId: 'dmt-demo-app', projectNumber: NUMBER, force: true }, []]);
+    expect(again.audit.at(-1)!.result).toBe('started op1, forced');
     const { GoogleError } = await import('@dormeto/google');
     const refused = await googleSetup({ refused: new GoogleError({ status: 403, reason: 'IAM_PERMISSION_DENIED', host: 'cloudresourcemanager.googleapis.com', message: 'Permission \'resourcemanager.projects.get\' denied' }) });
     const unread = await refused.api(event('POST', '/api/operations', 'dmt-operator', { type: 'offboard', router: `dmtr-${PROJECT}-europe-west2`, workloadId: 'dmt-demo-app' }));

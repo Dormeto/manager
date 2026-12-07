@@ -63,6 +63,12 @@ export function createIngest({ store, now = Date.now, log }: {
         for (const w of (await store.routerWorkloads(account, region)).filter(unlisted)) {
           const read = await store.readWorkload(account, region, w.workloadId);
           if (!read || !unlisted(read.summary) || !(await store.deleteWorkload(read.summary, read.version))) continue;
+          // Gone while it was down (a forced offboarding, its target group deleted asleep): no state change says so, and its last
+          // entry would keep it asleep, its nap's items priced, up to its next onboarding. Its history ends here: unknown since.
+          const last = read.summary.state;
+          if (last && last !== 'AWAKE' && last !== 'UNKNOWN') {
+            await store.putHistory({ account, region, router: read.summary.router ?? own.name, workloadId: w.workloadId, from: last, to: 'UNKNOWN', at: checkedAt, inferred: true });
+          }
           // No longer managed (offboarded, or its target group gone): its failure leaves the index and its alert resolves.
           const failure = await store.getFailure(account, region, w.workloadId);
           if (failure) await store.deleteFailure(account, region, w.workloadId, failure.version);

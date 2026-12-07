@@ -53,6 +53,34 @@ CLI script, of the same release).
   (an HTTP workload but AWS's Kubernetes ones, a standalone instance or group), an empty field removing the list, and
   the workload's settings say the list; the demo does the same. The audit log's `workload-settings` line names the list
   (`fallbackInstanceTypes t3a.medium, m5.large`, or `none`).
+- **Offboarding with force, on both clouds:** `POST /api/operations` with `type: "offboard"` takes `force: true` (Google
+  Cloud's name; the boolean alone, another value is a 400, `force: must be true or false`): a workload that is not awake
+  when the operation locates it is not woken. Its `pause` and `wait awake` steps are skipped (`forced: it is ASLEEP and
+  is not woken`), the router's `offboard` is asked with `force: true`, and its backends stay down. What the router
+  answers of them is kept on the operation, `result` (`GET /api/operations/{id}` and the list): `left`, each backend
+  left down (`kind` and `id` as the workload's status names its backends; on AWS with what the nap recorded of it, on
+  Google Cloud with its zone or region, `location`), `notGivenBack`, the sentences (on AWS one for each backend, saying
+  what its owner puts back: `instance i-0aaa is stopped: start it`; on Google Cloud what the router could not give back,
+  an autoscaler still off), and `fallbacks`, the instances still on a fallback type, which a Google Cloud offboarding
+  without force names too. Each is absent when the router names none, and `result` with them. The `offboard` step's
+  detail says them after the steps the router did (`…; left down: …; not given back: …; on a fallback type: i-0aaa on
+  t3a.medium, its own is t3.medium`), so the Operations view shows them. A workload awake at the locate is paused and
+  offboarded as without force. An AWS router known to be older than 0.46.0 is refused before the operation (409
+  `conflict`, `router <name> is older than 0.46.0: upgrade it to offboard with force`), and an older one whose version
+  is not known fails its `offboard` step with the same words; a Google Cloud router takes it at any version the manager
+  calls. A wake or a nap in flight fails the step on AWS in the router's words (`cannot offboard shop: it is WAKING, try
+  again once it is done`), and so does a wake that starts while the router offboards (`offboard of shop incomplete: …
+  offboard it again once it is done, which finishes it`): the step is not tried again, and the same request once the
+  workload is awake finishes it. Without force, a wake that does not come now says what to do: `wait awake: still FAILED
+  after the wake timeout; fix that and try again, or offboard with force, which leaves its backends down`. The audit
+  log's `operation-offboard` line says `started <id>, forced`. In the dashboard, the workload view's Offboard
+  confirmation has a box for a workload that is not awake (Do not wake it first (force)), with a sentence saying its
+  backends stay down; the demo does the same. Discovery's Offboard, which has no confirmation, never forces.
+- **History: a workload gone while it was down no longer stays asleep:** when a check no longer lists a workload whose
+  last state was not `AWAKE` (a forced offboarding, a target group deleted asleep), its history gets an inferred entry
+  to `UNKNOWN` at that check. Its last entry used to stay, so a workload onboarded again under the same id, which
+  inherits its records, showed the whole time in between as asleep and its savings counted it. An awake one's history is
+  as before.
 - **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
   a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
   the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check keeps on
@@ -76,14 +104,29 @@ CLI script, of the same release).
   operation's step fails with the same message; the onboarder function's `Errors` metric no longer counts a refusal. A
   failure (throttling, a missing permission, an undo left incomplete) stays a Lambda error. A `databases` entry without
   an `id` is refused (`databases: an entry needs an id: the RDS instance or cluster identifier`), never read as the
-  region's first RDS instance.
+  region's first RDS instance. An error the onboarder's Kubernetes checks caught (EKS throttled, the cluster's API
+  unreachable) stays an error: the onboarding fails with `cannot onboard <id>: cluster <name>: <the error>`, to be tried
+  again.
 - **Fallback types after the onboarding (router):** the `settings` action of a workload takes `fallbackInstanceTypes` on
   both clouds, an ordered list of at most 5 types, an empty list removing them, checked by the functions its onboarding
   uses and refused in its words (`problems`, nothing written): on AWS the list's form; on Google Cloud its form, then
   each VM's zone, series and GPU, a managed group and GKE pods refused. It is written where the next wake reads it, for
   a sleeping workload as for an awake one; a workload Terraform wrote is refused (`set fallback_instance_types in its
   workload module`). `status` answers `fallbackInstanceTypes` while the workload has some, on both clouds. The Google
-  Cloud router's role gains nothing: the reads are the onboarding's.
+  Cloud router's role gains nothing: the reads are the onboarding's. A list changed while the workload sleeps is read by
+  its next wake, except for an instance the nap hibernated or a suspended VM, which starts on its own type: for it the
+  list applies after its next plain stop.
+- **A forced offboarding on AWS (router):** the onboarder's `offboard` takes `force: true` for a workload that is asleep
+  or failed: everything the onboarding added goes (rules, Kubernetes switch, waker target group, tags, stored items) and
+  the backends stay down, since the onboarder's role starts nothing. The answer names them in Google Cloud's fields:
+  `left`, each backend the nap recorded, and `notGivenBack`, a sentence each saying what to put back (an instance or a
+  database to start, an Auto Scaling group's sizes and processes, an ECS service's desired count and scalable target),
+  with `fallbacks` for instances still on a fallback type. A size recorded at 0 is never given as the size to go back
+  to: the sentence says it is not recorded. A Kubernetes owner gets its replicas back with no wait for a pod; one that
+  cannot be given back is named. A waking or napping workload is refused even so (`conflict`: `cannot offboard <id>: it
+  is <state>, try again once it is done`), unlike Google Cloud. A wake that starts while the offboarding runs leaves it
+  incomplete, an error saying what is done: offboard again once the workload is awake. Without `force` nothing changes.
+  The check leaves a workload being offboarded this way alone for 10 minutes.
 
 ## 0.28.0 — 2026-12-06
 

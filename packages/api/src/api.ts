@@ -9,7 +9,7 @@ import type { InstalledRouter, Operation, WorkflowType } from '@dormeto/operatio
 import { GoogleError, type GoogleConnection, type ServiceAccount } from '@dormeto/google';
 import type { Refusal } from '@dormeto/google/router';
 // The commands that fix what the manager can't do on Google Cloud, as the watchdog's probe records them too.
-import { cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, googleUpgrade, googleUpgradeUnfinished, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict, GOOGLE_UPGRADE_MINIMUM, below } from '@dormeto/fleet/clouds';
+import { FORCE_AND_FALLBACKS_ROUTER, cloudOf, googlePath, googleScopeOf, googleServicePath, googleSourceOf, googleUpgrade, googleUpgradeUnfinished, installCommand, isAccount, isCandidateRegion, isProject, isRegion, routerTooOld, tooOldText, type Cloud, type GooglePinFile, type GoogleUpgradeAnswer, type GoogleUpgradeVerdict, GOOGLE_UPGRADE_MINIMUM, below } from '@dormeto/fleet/clouds';
 import { googlePin as releasedGooglePin } from '@dormeto/fleet/google-pin';
 import { GOOGLE_CALL_MS, routerCaller, type GoogleCalls, type LambdaSend } from '@dormeto/fleet/router-call';
 import { STANDALONE_RECOMMENDABLE, STANDALONE_ROUTER, STANDALONE_ROUTERS, STANDALONE_WINDOWS, knowsIdleSignals, sentEtag, activityPlan, googleActivityPlan, type ActivityQuery, type GoogleBackend, type PlannedSignal, busyMinutes, signalValues, type ActivityBackend, type ActivitySettings, baselineHours, checkMinutesOf, descriptionProblem, summaryOf, type Description, type DescriptionKey, historyView, idleWindowAdvice, reporting, savingsOf, type Baseline, type Discounts, type Group, type HistoryEntry, type RouterSummary, type SavingsDay, type SavingsSettings, type SavingsSummary, type UpdateCheck, type UpdateResult, type IdleWindowAdvice, type StoppedItem, type WorkloadSummary } from '@dormeto/fleet';
@@ -559,7 +559,7 @@ function fallbackTypesProblem(types: unknown, cloud: Cloud): string | null {
   return listed ? null : `${field}: must be a list of at most ${FALLBACK_TYPES_MAX} EC2 instance types, such as t3a.medium`;
 }
 // The first router whose `settings` action takes a workload's fallback types; an earlier one answers them as an unknown setting.
-const FALLBACK_SETTING_SINCE = '0.46.0';
+const FALLBACK_SETTING_SINCE = FORCE_AND_FALLBACKS_ROUTER;
 const FALLBACK_SETTING_UNKNOWN = 'settings: unknown setting fallbackInstanceTypes';
 // What a failed wake does (R7a), checked before the operation starts (the router checks it again at its preview).
 function settingsOfFailures(settings: Record<string, unknown> | undefined, cloud: Cloud = 'aws') {
@@ -3005,6 +3005,7 @@ export function createApi({
     need(identity, ADMIN_TYPES.has(type) ? 'admin' : 'operator');
     let input: Record<string, unknown>;
     let target: string;
+    let forced = false;
     if (type === 'onboard') {
       const name = nameOf(body.name, { required: false });
       const candidateId = String(body.candidateId ?? '');
@@ -3086,7 +3087,15 @@ export function createApi({
         // On Google Cloud, the project's number, which the tag bindings the offboarding removes name (Google Cloud manager
         // design §8). What only the CLI undoes (GKE access, request logs) the operation refuses before anything changes.
         const onProject = router.cloud === 'gcp' ? { projectNumber: await projectNumberOf(account) } : {};
-        input = { router: router.name, account, region: router.region, workloadId, ...onProject };
+        // Forced (`force: true`, Google Cloud's REST name): a workload that is down is not woken, and its backends stay down.
+        // An AWS router known to be older would answer "wake it first": refused here, with the upgrade it needs; one whose
+        // version is not known goes on, and the operation's offboard step says it. Google Cloud's routers all take it.
+        if (body.force !== undefined && typeof body.force !== 'boolean') throw new HttpError(400, 'bad_request', 'force: must be true or false');
+        forced = body.force === true;
+        if (forced && router.cloud !== 'gcp' && below(await versionOfRouter(router) ?? '', FORCE_AND_FALLBACKS_ROUTER)) {
+          throw new HttpError(409, 'conflict', `router ${router.name} is older than ${FORCE_AND_FALLBACKS_ROUTER}: upgrade it to offboard with force`);
+        }
+        input = { router: router.name, account, region: router.region, workloadId, ...onProject, ...(forced ? { force: true } : {}) };
         target = `${router.name}/${workloadId}`;
       } else {
         // A Google Cloud router's uninstall changes IAM policies: the CLI's.
@@ -3103,7 +3112,7 @@ export function createApi({
     return audited(identity, `operation-${type}`, target, async () => {
       try {
         const op = await ops.create(type, input, identity.email);
-        return { result: `started ${op.id}`, response: reply(202, { operation: operationView(op) }) };
+        return { result: `started ${op.id}${forced ? ', forced' : ''}`, response: reply(202, { operation: operationView(op) }) };
       } catch (err) {
         const conflict = conflictOf(err);
         if (conflict) return conflict;

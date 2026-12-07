@@ -1151,6 +1151,57 @@ describe('a Google Cloud workload', () => {
     operator.unmount();
   });
 
+  // A forced offboarding (the API's `force: true`): the choice is in the confirmation, for a workload that is not awake.
+  it('offers to force the offboarding of a workload that is not awake: a box in the confirmation saying its backends stay down; ticked, the operation is asked with force', async () => {
+    // An earlier test's answers stay in place: this one's, with the operation a start answers.
+    vi.mocked(api).mockImplementation((async (path: string) => (path === '/operations' ? { operation: { id: 'op-9' } } : structuredClone(current))) as never);
+    const confirmation = async (fixture: Record<string, unknown>) => {
+      current = fixture;
+      document.querySelectorAll('[data-test="action"]').forEach((item) => item.closest('.v-overlay')?.remove());
+      const wrapper = await mountView('operator');
+      await openActions(wrapper);
+      vi.mocked(api).mockClear();
+      [...document.querySelectorAll<HTMLElement>('[data-test="action"]')].find((i) => i.textContent?.trim() === 'Offboard')!.click();
+      await flushPromises();
+      const dialog = [...document.querySelectorAll<HTMLElement>('.v-dialog.v-overlay--active')].at(-1)!;
+      const start = async () => {
+        [...dialog.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === 'Offboard')!.click();
+        await flushPromises();
+        return JSON.parse(String((vi.mocked(api).mock.calls.find((c) => c[0] === '/operations')![1] as RequestInit).body)) as Record<string, unknown>;
+      };
+      return { wrapper, dialog, box: dialog.querySelector<HTMLInputElement>('[data-test="offboard-force"] input'), start };
+    };
+    for (const fixture of [google, { ...status, state: 'FAILED' }, { ...status, state: 'ASLEEP' }]) {
+      const down = await confirmation(fixture);
+      expect(down.dialog.querySelector('[data-test="offboard-force"]')!.textContent).toContain('Do not wake it first (force)');
+      expect(down.dialog.textContent).toContain('Its backends stay down: the operation names each one and what to put back.');
+      expect(down.box!.checked).toBe(false);
+      down.box!.click();
+      await flushPromises();
+      expect(await down.start()).toEqual({ type: 'offboard', router: 'dmtr-dev', workloadId: '5cdfbf844b925bf8', force: true });
+      expect(down.wrapper.text()).toContain('Offboarding started (operation op-9): the workload is not woken, its instrumentation is removed and its backends stay down.');
+      down.wrapper.unmount();
+    }
+    // Awake: nothing to force, and the request as before.
+    const awake = await confirmation(status);
+    expect([awake.box, awake.dialog.textContent!.includes('stay down')]).toEqual([null, false]);
+    expect(await awake.start()).toEqual({ type: 'offboard', router: 'dmtr-dev', workloadId: '5cdfbf844b925bf8' });
+    expect(awake.wrapper.text()).toContain('Offboarding started (operation op-9): the workload is woken, then its instrumentation removed.');
+    awake.wrapper.unmount();
+    // The box is forgotten with its confirmation: ticked then cancelled, the next offboarding is not forced.
+    const cancelled = await confirmation({ ...status, state: 'ASLEEP' });
+    cancelled.box!.click();
+    await flushPromises();
+    [...cancelled.dialog.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+    await flushPromises();
+    [...document.querySelectorAll<HTMLElement>('[data-test="action"]')].find((i) => i.textContent?.trim() === 'Offboard')!.click();
+    await flushPromises();
+    const again = [...document.querySelectorAll<HTMLElement>('.v-dialog.v-overlay--active')].at(-1)!;
+    expect(again.querySelector<HTMLInputElement>('[data-test="offboard-force"] input')!.checked).toBe(false);
+    cancelled.wrapper.unmount();
+    current = status;
+  });
+
   it('gives a workload whose onboarding turned request logs on the CLI\'s command, not Offboard (the operation\'s locate refuses it)', async () => {
     current = { ...google, requestLogs: { before: { enable: false, sampleRate: 0 } } };
     document.querySelectorAll('[data-test="action"]').forEach((item) => item.closest('.v-overlay')?.remove());

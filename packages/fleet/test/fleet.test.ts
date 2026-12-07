@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { fakeDynamo } from '../../discovery/test/dynamo-fake.js';
 import { createFleetStore, reporting, type Group, type RouterEvent } from '../src/index.js';
 import { createIngest } from '../src/ingest.js';
+import { historyView } from '../src/history.js';
 
 const ACCOUNT = '121014831971';
 const REGION = 'eu-west-3';
@@ -733,6 +734,30 @@ describe('state history (R8)', () => {
     expect([all.entries.length, all.truncated]).toEqual([25, false]);
     expect(await s.store.historyBefore(ACCOUNT, REGION, 'a', at(T1, 300))).toMatchObject({ to: 'AWAKE', at: at(T1, 240) });
     expect(await s.store.historyBefore(ACCOUNT, REGION, 'a', T1)).toBeNull();
+  });
+
+  // A forced offboarding (router 0.46.0 on AWS, Google Cloud's --force) takes a workload that is down: no state change says it
+  // ended, and its last entry would keep it asleep, its nap's items priced, until it is onboarded again.
+  it('a workload no longer listed while it was down ends its history: its state is unknown from that check, and asleep no longer', async () => {
+    const s = setup();
+    await s.ingest(checked(T1, [workload('a'), workload('b')]));
+    await s.ingest(change('ASLEEP', at(T1, 60), { from: 'NAPPING', cause: 'idle' }));
+    await s.ingest(checked(T2, [workload('b')]));
+    expect(await s.store.getWorkload(ACCOUNT, REGION, 'a')).toBeNull();
+    expect((await history(s)).map((e) => [e.from, e.to, e.at, e.inferred ?? false])).toEqual([[null, 'AWAKE', T1, true], ['NAPPING', 'ASLEEP', at(T1, 60), false], ['ASLEEP', 'UNKNOWN', T2, true]]);
+    // Onboarded again half an hour later: the time between is no nap.
+    const later = at(T2, 1_800);
+    await s.ingest(checked(later, [workload('a'), workload('b')]));
+    const entries = await history(s, T1, at(later, 60));
+    const view = historyView({ before: null, entries, from: T1, to: at(later, 60), now: at(later, 60) });
+    expect(view.phases.map((p) => [p.state, p.from, p.to])).toEqual([['AWAKE', T1, at(T1, 60)], ['ASLEEP', at(T1, 60), T2], ['UNKNOWN', T2, later], ['AWAKE', later, at(later, 60)]]);
+  });
+
+  it('a workload no longer listed while it was awake leaves its history as it is', async () => {
+    const s = setup();
+    await s.ingest(checked(T1, [workload('a'), workload('b')]));
+    await s.ingest(checked(T2, [workload('b')]));
+    expect((await history(s)).map((e) => [e.from, e.to, e.at])).toEqual([[null, 'AWAKE', T1]]);
   });
 });
 

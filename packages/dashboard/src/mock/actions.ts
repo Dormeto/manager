@@ -15,7 +15,7 @@ import {
   type Demo, type DemoGroup, type DemoOperation, type DemoRouter, type DemoWorkload, type WorkflowType,
   knowsRecurrences, routerSettingsView,
 } from './state';
-import { operationView } from './views';
+import { leftDown, operationView } from './views';
 import { MINUTE, SECOND, iso } from './util';
 
 type Body = Record<string, unknown>;
@@ -262,12 +262,30 @@ export function startOperation(d: Demo, body: Body, now: number) {
           fail(409, 'cli-only', `cannot offboard ${w.workloadId} through the manager: a GKE workload's Kubernetes access is the CLI's to remove: dormeto gcp workloads offboard ${w.workloadId} --project ${router.account} --region ${router.region}`);
         }
       }
-      // The workload is woken first (paused), then its instrumentation removed.
+      // The workload is woken first (paused), then its instrumentation removed. Forced (`force: true`, as the API takes it), one
+      // that is down is not woken: its wake is skipped, and the operation says what stays down.
       const google = router.cloud === 'gcp';
-      wake(w, 'pause', now);
+      if (body.force !== undefined && typeof body.force !== 'boolean') fail(400, 'bad_request', 'force: must be true or false');
+      const forced = body.force === true;
+      // The demo's AWS routers that know the levels stand for the ones that offboard with force (router 0.46.0).
+      if (forced && !google && !knowsLevels(router.version)) fail(409, 'conflict', `router ${router.name} is older than 0.46.0: upgrade it to offboard with force`);
+      const down = forced && w.state !== 'AWAKE';
+      const notWoken = `forced: it is ${w.state} and is not woken`;
+      // AWS's router refuses a wake or a nap in flight even so (its `conflict`): the offboard step fails with its words.
+      const busy = down && !google && (w.state === 'WAKING' || w.state === 'NAPPING') ? `cannot offboard ${w.workloadId}: it is ${w.state}, try again once it is done` : null;
+      const left = down ? leftDown(w) : null;
+      const did = google ? 'url map, waker backend service, workload configuration' : 'restore rules, waker target group, untag backends, workload configuration';
+      if (!down) wake(w, 'pause', now);
       op = {
-        id, type, target: { ...where, router: router.name, workloadId: w.workloadId }, input: { router: router.name, ...where, workloadId: w.workloadId }, context: { name: w.name },
-        by: ME, createdAt: now, steps: plan(type, now, { ...(google ? { cloud: 'gcp' as const } : {}), details: { locate: router.name, 'wait awake': 'awake' }, slow: { step: 'wait awake', ms: Math.min(w.wakeMs, 90 * SECOND) + 5 * SECOND, every: 10 * SECOND } }),
+        id, type, target: { ...where, router: router.name, workloadId: w.workloadId }, input: { router: router.name, ...where, workloadId: w.workloadId, ...(forced ? { force: true } : {}) }, context: { name: w.name },
+        by: ME, createdAt: now,
+        steps: left
+          ? plan(type, now, {
+            ...(google ? { cloud: 'gcp' as const } : {}), skip: (step) => step === 'pause' || step === 'wait awake',
+            details: { locate: router.name, pause: notWoken, 'wait awake': notWoken, offboard: [did, left.detail].filter(Boolean).join('; ') }, ...(busy ? { fail: { step: 'offboard', detail: busy } } : {}),
+          })
+          : plan(type, now, { ...(google ? { cloud: 'gcp' as const } : {}), details: { locate: router.name, 'wait awake': 'awake' }, slow: { step: 'wait awake', ms: Math.min(w.wakeMs, 90 * SECOND) + 5 * SECOND, every: 10 * SECOND } }),
+        ...(busy ? { error: `offboard: ${busy}` } : left ? { result: left.result } : {}),
         effect: (at) => {
           d.workloads = d.workloads.filter((x) => x !== w);
           const c = d.candidates.find((x) => x.workloadId === w.workloadId && x.account === w.account && (google || x.region === w.region));

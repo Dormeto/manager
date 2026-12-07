@@ -534,6 +534,73 @@ describe('offboarding a Google Cloud workload', () => {
     }
   });
 
+  // Forced (the operation's input, `force: true`; the router's action takes it since 0.40.0, gcp/src/actions.mjs's offboard): the
+  // workload is not woken, the router leaves its backends as they are and names those not up, from its configuration.
+  it('forced, an asleep workload is not woken: no pause, the router asked with force, the backends it left down kept on the operation as its status names them, then untagged', async () => {
+    const s = offboarding();
+    s.answers.offboard = () => ({
+      steps: [{ name: 'restore autoscalers', status: 'failed', detail: 'autoscaler mig-z (europe-west2-b) is still off: set its mode back to ON' }, { name: 'url map', status: 'done' }, { name: 'waker backend service', status: 'done' }, { name: 'workload configuration', status: 'done' }],
+      id: WORKLOAD_ID,
+      left: [{ kind: 'vm', location: 'europe-west2-b', name: 'vm-1', id: '4471' }, { kind: 'mig', location: 'europe-west2', name: 'mig-r', id: '6693' }, { kind: 'cloudsql', name: 'db-1' }],
+      notGivenBack: ['autoscaler mig-z (europe-west2-b) is still off: set its mode back to ON'],
+      fallbacks: [{ instance: 'vm-1', from: 'e2-medium', to: 'e2-standard-2' }],
+    });
+    const op = await s.engine.create('offboard', { ...OFFBOARD, force: true }, 'ops@example.com');
+    expect(await s.drive(op.id)).toEqual({ done: true, status: 'succeeded' });
+    const stored = (await s.records.getOperation(op.id))!;
+    expect(stored.steps.map((x) => [x.name, x.status, x.detail])).toEqual([
+      ['locate', 'done', 'Demo ASLEEP'], ['slot', 'done', undefined], ['lock load balancer', 'done', undefined],
+      ['pause', 'skipped', 'forced: it is ASLEEP and is not woken'], ['wait awake', 'skipped', 'forced: it is ASLEEP and is not woken'],
+      ['offboard', 'done', 'url map, waker backend service, workload configuration; left down: VM europe-west2-b/vm-1, managed instance group europe-west2/mig-r, Cloud SQL instance db-1; '
+        + 'not given back: autoscaler mig-z (europe-west2-b) is still off: set its mode back to ON; on a fallback type: vm-1 on e2-standard-2, its own is e2-medium'],
+      ['untag', 'done', `untagged ${labels(ALL)}`], ['candidate', 'done', undefined],
+    ]);
+    expect(s.invocations.map(([, p]) => p)).toEqual([{ action: 'status', workloadId: WORKLOAD_ID }, { action: 'offboard', workloadId: WORKLOAD_ID, by: 'ops@example.com', force: true }]);
+    // One shape on both clouds: AWS's kinds, the id its status gives, a zone or a region where it has one.
+    expect(stored.result).toEqual({
+      left: [{ kind: 'instance', id: 'vm-1', location: 'europe-west2-b' }, { kind: 'asg', id: 'mig-r', location: 'europe-west2' }, { kind: 'cloudsql-instance', id: 'db-1' }],
+      notGivenBack: ['autoscaler mig-z (europe-west2-b) is still off: set its mode back to ON'],
+      fallbacks: [{ instance: 'vm-1', from: 'e2-medium', to: 'e2-standard-2' }],
+    });
+    expect([...s.bindings]).toEqual([]);
+    expect(s.items.get(SERVICE)).toMatchObject({ eligibility: 'eligible' });
+  });
+
+  it('forced, a workload with nothing left down keeps an empty list, and an awake one is paused and offboarded as without force', async () => {
+    const down = offboarding();
+    down.answers.offboard = () => ({ steps: [{ name: 'url map', status: 'done' }], id: WORKLOAD_ID, left: [] });
+    const first = await down.engine.create('offboard', { ...OFFBOARD, force: true }, 'ops@example.com');
+    await down.drive(first.id);
+    const stored = (await down.records.getOperation(first.id))!;
+    expect([stored.result, stored.steps.find((x) => x.name === 'offboard')!.detail]).toEqual([{ left: [] }, 'url map']);
+
+    const awake = offboarding({ status: { state: 'AWAKE' } });
+    const second = await awake.engine.create('offboard', { ...OFFBOARD, force: true }, 'ops@example.com');
+    expect(await awake.drive(second.id)).toEqual({ done: true, status: 'succeeded' });
+    const plain = (await awake.records.getOperation(second.id))!;
+    expect(plain.steps.slice(3, 6).map((x) => [x.name, x.status])).toEqual([['pause', 'done'], ['wait awake', 'done'], ['offboard', 'done']]);
+    expect(awake.invocations.map(([, p]) => [p.action, p.force])).toEqual([['status', undefined], ['pause', undefined], ['status', undefined], ['offboard', true]]);
+    expect('result' in plain).toBe(false);
+  });
+
+  it('without force, the instances an offboarding leaves on a fallback type are kept on the operation and said, and a wake that does not come says force exists', async () => {
+    const s = offboarding();
+    s.answers.offboard = () => ({ steps: [{ name: 'wake', status: 'skipped' }, { name: 'url map', status: 'done' }], fallbacks: [{ instance: 'vm-1', from: 'e2-medium', to: 'e2-standard-2' }] });
+    const op = await s.engine.create('offboard', OFFBOARD, 'ops@example.com');
+    await s.drive(op.id);
+    const stored = (await s.records.getOperation(op.id))!;
+    expect([stored.result, stored.steps.find((x) => x.name === 'offboard')!.detail]).toEqual([
+      { fallbacks: [{ instance: 'vm-1', from: 'e2-medium', to: 'e2-standard-2' }] }, 'url map; on a fallback type: vm-1 on e2-standard-2, its own is e2-medium',
+    ]);
+    expect(s.invocations.at(-1)![1]).toEqual({ action: 'offboard', workloadId: WORKLOAD_ID, by: 'ops@example.com' });
+
+    const stuck = offboarding({ status: { state: 'FAILED' } });
+    stuck.answers.pause = () => ({ pause: { scope: 'workload' }, woken: [] });
+    const failed = await stuck.engine.create('offboard', OFFBOARD, 'ops@example.com');
+    expect(await stuck.drive(failed.id)).toEqual({ done: true, status: 'failed' });
+    expect((await stuck.records.getOperation(failed.id))!.error).toBe('wait awake: still FAILED after the wake timeout; fix that and try again, or offboard with force, which leaves its backends down');
+  });
+
   it('a GKE workload is refused at the locate with the router\'s words and the CLI\'s command: no pause sent, nothing untagged, the candidate managed', async () => {
     const s = offboarding({ status: { backends: [GKE] } });
     const op = await s.engine.create('offboard', OFFBOARD, 'ops@example.com');

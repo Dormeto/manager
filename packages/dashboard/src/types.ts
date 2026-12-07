@@ -433,6 +433,14 @@ export interface Operation {
   updatedAt: string;
   finishedAt?: string;
   error?: string;
+  // What an offboarding left as it was (absent when nothing): the backends a forced one left down, what their owner puts
+  // back or what could not be given back, the instances still on a fallback type. Its offboard step's detail says them.
+  result?: OffboardResult;
+}
+export interface OffboardResult {
+  left?: { kind: string; id?: string; location?: string; [recorded: string]: unknown }[];
+  notGivenBack?: string[];
+  fallbacks?: { instance: string; from: string; to: string }[];
 }
 
 // A workload's state history over a period (R8): GET /api/workloads/{router}/{id}/history.

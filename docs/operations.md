@@ -26,6 +26,41 @@ names transient is (a throttled call, a resource in use). A `databases` entry wi
 router: the API refuses it before the operation (400, `databases: … is not an RDS instance or cluster: give {"kind":
 "rds-instance" or "rds-cluster", "id": "<identifier>"}`).
 
+**A forced offboarding.** An offboarding wakes the workload first, so that its owner gets it back running. One whose
+wake does not come fails at `wait awake`, saying so: `still FAILED after the wake timeout; fix that and try again, or
+offboard with force, which leaves its backends down`. `POST /api/operations` with `type: "offboard"` takes `force: true`
+on both clouds (the boolean; another value is a 400, `force: must be true or false`). A workload that `locate` finds in
+another state than `AWAKE` is then not woken: `pause` and `wait awake` are skipped (`forced: it is ASLEEP and is not
+woken`), the router's `offboard` is asked with `force: true`, removes what the onboarding added and leaves the backends
+as they are, down. One found awake is paused and offboarded as without force. What the router answers is kept on the
+operation, `result`, each field absent when the router names none:
+
+- `left`: each backend left down, `kind` and `id` as the workload's status names its backends (`instance`, `asg`, `ecs`,
+  `rds-instance`, `rds-cluster`, `k8s`, `cloudsql-instance`). On AWS they are the ones the last nap recorded, with what
+  it recorded (a group's `min` and `desired`, a service's `desired`, an instance's `hibernated`); on Google Cloud the
+  configuration's backends that are not up, with their zone or region (`location`). An AWS workload whose nap recorded
+  nothing has an empty list.
+- `notGivenBack`: sentences. On AWS one for each `left` backend in its order, saying what its owner puts back (`instance
+  i-0aaa is stopped: start it`, an Auto Scaling group's sizes and processes, an ECS service's desired count), or the one
+  sentence of a nap that recorded nothing; on Google Cloud what the router could not give back (an autoscaler it had
+  turned off).
+- `fallbacks`: the instances still on a fallback type, `{ instance, from, to }`; a Google Cloud offboarding without
+  force names them too.
+
+The `offboard` step's detail says the same after the steps the router did (`…; left down: …; not given back: …; on a
+fallback type: i-0aaa on t3a.medium, its own is t3.medium`), which is what the Operations view shows. On AWS the router
+needs 0.46.0: one known to be older is refused before the operation (409 `conflict`, `router <name> is older than
+0.46.0: upgrade it to offboard with force`), an older one whose version is not known fails its `offboard` step with
+these words; a wake or a nap in flight is refused by the router even so (`cannot offboard shop: it is WAKING, try again
+once it is done`); a wake that starts while the router offboards leaves it incomplete, a function error whose words the
+step fails with, once (`offboard of shop incomplete: workload configuration: kept, it is WAKING: a wake started while it
+was offboarded; done already: …; offboard it again once it is done, which finishes it`): the same request once the
+workload is awake finishes it; and a workload Terraform wrote fails at `locate` as without force. A Google Cloud router
+takes `force` at every version the manager calls, in any state; what its `locate` refuses stays refused. In the
+dashboard, the workload view's Offboard confirmation offers it for a workload that is not awake. The workload leaves the
+fleet at its router's next check, as after any offboarding; its history then ends with an entry to `UNKNOWN` ([State
+history](#state-history)).
+
 ## Standalone workloads
 
 A standalone workload (AWS here, Google Cloud [below](#on-google-cloud)) is one resource that no load balancer rule uses: an EC2 instance outside an Auto Scaling
@@ -132,7 +167,8 @@ balancer, and binds and removes one resource tag, `dormeto/managed`, as the comm
   managed instance groups by the ids the onboarding stored, and from the Cloud SQL instances: one not tagged is said, a
   failure that passes (429, 5xx, no answer) is tried again, another fails the step naming what stays tagged. A VM or group
   an older onboarding stored no id for is named: its tag is removed by hand. A workload already gone from the router counts as
-  offboarded.
+  offboarded. With `force: true` a workload that is not awake is not woken and its backends stay down
+  ([A forced offboarding](#operations-onboarding)); `untag` and `candidate` run as without it.
 - **What `locate` refuses,** before anything changes: a GKE workload and one whose onboarding turned request logs on (the router's
   `cli-only` words, with `dormeto gcp workloads offboard <id> --project <p> --region <r>`), a tag value or a Cloud SQL
   instance's region that can't be read (with the connect command). A VM or managed instance group workload the CLI onboarded
@@ -352,5 +388,9 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
   writes an inferred transition dated by the router's `stateAt` (0.26.0: the event's instant, so the late event replaces
   it), else the check's time; a workload's first entry is written when the manager first sees it (`historySince`).
   Nothing is written for a check that changes nothing.
+- **A workload that is gone:** a check that no longer lists a workload removes its row. When its last state was not
+  `AWAKE` (offboarded with force, its target group deleted while it slept), an inferred entry to `UNKNOWN` is written at
+  that check, so its sleep ends there: a workload onboarded again under the same id inherits its history, and the time
+  in between is neither asleep nor priced.
 - **API and dashboard:** `GET /api/workloads/{router}/{id}/history?days=1..31` answers the period's entries, phases,
   time per state and wakes (at most 5,000 entries, then `truncated`); the workload view's History card draws them.

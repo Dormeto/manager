@@ -6,7 +6,7 @@ import { summaryOf } from '@dormeto/fleet/description';
 import { addEnergy, savedEnergy } from '@dormeto/fleet/energy';
 import type { AccessReport } from '../access';
 import type {
-  AlertsInfo, Backend, Costs, Counts, Discounts, Exclusion, FleetStates, IdleWindowAdvice, IpListsInfo, Operation, Problem, RouterDetails, RouterInfo,
+  AlertsInfo, Backend, Costs, Counts, Discounts, Exclusion, FleetStates, IdleWindowAdvice, IpListsInfo, OffboardResult, Operation, Problem, RouterDetails, RouterInfo,
   GoogleConnectionAnswer, SavingsSummary, StoppedItem, WorkloadHistory, WorkloadStatus, WorkloadSummary,
 } from '../types';
 import { ROUTER_RULES } from './fixtures';
@@ -241,6 +241,41 @@ const ip = (w: DemoWorkload, i: number) => {
 };
 const WARM_POOL = 'add a warm pool in Stopped state with reuse on scale-in: a nap keeps the instances stopped in the pool and a wake restarts them instead of '
   + 'launching new ones (the application must start at boot: user data runs at the first boot only)';
+
+// What a forced offboarding leaves down of a workload, as the operation says it (the engine's `offboarded`): the result's
+// backends and sentences, and the words of its offboard step's detail. AWS names what to put back of each backend its nap
+// stopped (the router's lambda/src/lib/forced-offboard.mjs); Google Cloud names the backends that are not up. A Kubernetes owner
+// gets its replicas back, so it is not left.
+export function leftDown(w: DemoWorkload): { result: OffboardResult; detail: string } {
+  const { backends } = backendsOf(w);
+  if (w.google) {
+    const NAMES: Record<string, string> = { instance: 'VM', asg: 'managed instance group', 'cloudsql-instance': 'Cloud SQL instance' };
+    const left = backends.filter((b) => b.kind in NAMES).map((b) => {
+      const [, scope, location] = /\/(zones|regions)\/([^/]+)\//.exec(b.id) ?? [];
+      return { kind: b.kind, id: b.id.split('/').at(-1)!, ...(scope ? { location: location! } : {}) };
+    });
+    return { result: { left }, detail: left.length ? `left down: ${left.map((b) => `${NAMES[b.kind]} ${'location' in b ? `${b.location}/` : ''}${b.id}`).join(', ')}` : '' };
+  }
+  const left: NonNullable<OffboardResult['left']> = [];
+  const notGivenBack: string[] = [];
+  for (const b of w.backends) {
+    const own = backends.find((x) => x.kind === (b.kind === 'rds' ? 'rds-instance' : b.kind))!;
+    if (b.kind === 'instance') {
+      left.push({ kind: 'instance', id: own.id });
+      notGivenBack.push(`instance ${own.id} is stopped: start it`);
+    } else if (b.kind === 'asg') {
+      left.push({ kind: 'asg', id: own.id, min: b.count, desired: b.count });
+      notGivenBack.push(`Auto Scaling group ${own.id} is at 0 instances, its processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its minimum size back to ${b.count} and its desired capacity to ${b.count}, and resume these processes`);
+    } else if (b.kind === 'ecs') {
+      left.push({ kind: 'ecs', id: own.id, desired: b.count });
+      notGivenBack.push(`ECS service ${own.id.split(':service/').at(-1)} is at 0 tasks: set its desired count back to ${b.count}`);
+    } else if (b.kind === 'rds') {
+      left.push({ kind: 'rds-instance', id: b.id });
+      notGivenBack.push(`RDS instance ${b.id} is stopped: start it`);
+    }
+  }
+  return { result: { left, ...(notGivenBack.length ? { notGivenBack } : {}) }, detail: notGivenBack.length ? `left down: ${notGivenBack.join('; ')}` : '' };
+}
 
 function backendsOf(w: DemoWorkload): { backends: Backend[]; targets: { id: string; state: string }[]; recommendations: { backend: string; message: string }[] } {
   const status = backendStatus(w.state);
@@ -508,6 +543,7 @@ export function operationView(op: DemoOperation, now: number): Operation {
   return {
     id: op.id, type: op.type, target: op.target, input: op.input, ...(op.context ? { context: op.context } : {}), status, steps, cursor, by: op.by,
     createdAt: iso(op.createdAt), updatedAt: iso(last), ...(status !== 'running' ? { finishedAt: iso(last) } : {}), ...(status === 'failed' && op.error ? { error: op.error } : {}),
+    ...(status === 'succeeded' && op.result ? { result: op.result } : {}),
   };
 }
 

@@ -35,7 +35,14 @@ export interface Operation {
   finishedAt?: string;
   executionArn?: string;
   error?: string;
+  // What an offboarding left as it was, from the router's answer (absent when it names nothing): the backends a forced one
+  // left down, what could not be given back or what their owner puts back, the instances still on a fallback type.
+  result?: OffboardResult;
 }
+// A backend left down: its kind and id as the workload's status names its backends (Google Cloud's with its zone or region),
+// and what the router recorded of it at its nap (AWS: a group's sizes, a service's desired count, `hibernated`).
+export interface LeftBackend { kind: string; id?: string; location?: string; [recorded: string]: unknown }
+export interface OffboardResult { left?: LeftBackend[]; notGivenBack?: string[]; fallbacks?: { instance: string; from: string; to: string }[] }
 
 // Any DynamoDB client: only send() is used.
 export interface DynamoSender {

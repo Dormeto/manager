@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useNow } from '../now';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { mdiArrowLeft, mdiCancel, mdiCar, mdiCellphone, mdiChevronDown, mdiDotsHorizontalCircleOutline, mdiInformationOutline, mdiLeaf, mdiPencilOutline, mdiTagOutline, mdiLogoutVariant, mdiOpenInNew, mdiPause, mdiPlay,
   mdiPlayCircleOutline, mdiPowerSleep, mdiStopCircleOutline, mdiWeatherSunny } from '@mdi/js';
 import { settingRows, sourceText, typeText } from '../settings';
@@ -57,6 +57,9 @@ const session = useSession();
 const status = ref<WorkloadStatus | null>(null);
 const url = ref<string | null>(null);
 const confirm = ref<'nap' | 'wake' | 'offboard' | null>(null);
+// A forced offboarding (the API's `force: true`): chosen in the confirmation of a workload that is not awake, forgotten with it.
+const force = ref(false);
+watch(confirm, () => { force.value = false; });
 const acting = ref(false);
 const notice = ref<Notice | null>(null);
 // A schedule's writes, wherever the page is scrolled to.
@@ -231,11 +234,13 @@ async function clearSchedule() {
 }
 
 async function act(action: 'nap' | 'wake' | 'offboard') {
+  const forced = action === 'offboard' && force.value && status.value?.state !== 'AWAKE';
   confirm.value = null;
   if (action === 'offboard') {
     try {
-      const { operation } = await api<{ operation: { id: string } }>('/operations', { method: 'POST', body: JSON.stringify({ type: 'offboard', router: props.router, workloadId: props.id }) });
-      notice.value = { type: 'success', text: `Offboarding started (operation ${operation.id}): the workload is woken, then its instrumentation removed.`, operation: operation.id };
+      const { operation } = await api<{ operation: { id: string } }>('/operations', { method: 'POST', body: JSON.stringify({ type: 'offboard', router: props.router, workloadId: props.id, ...(forced ? { force: true } : {}) }) });
+      const what = forced ? 'the workload is not woken, its instrumentation is removed and its backends stay down' : 'the workload is woken, then its instrumentation removed';
+      notice.value = { type: 'success', text: `Offboarding started (operation ${operation.id}): ${what}.`, operation: operation.id };
     } catch (err) {
       notice.value = { type: 'error', text: (err as Error).message };
     }
@@ -741,6 +746,10 @@ const co2Up = useCountUp(() => energy.value?.co2Kg ?? 0);
         : confirm === 'offboard'
           ? words.offboarding
           : words.waking }}</v-card-text>
+      <v-card-text v-if="confirm === 'offboard' && status && status.state !== 'AWAKE'" class="pt-0">
+        <v-checkbox v-model="force" data-test="offboard-force" label="Do not wake it first (force)" density="compact" hide-details />
+        <div class="text-body-2 text-medium-emphasis">Its backends stay down: the operation names each one and what to put back.</div>
+      </v-card-text>
       <v-card-actions class="px-4 pb-4">
         <v-spacer />
         <v-btn variant="text" @click="confirm = null">Cancel</v-btn>

@@ -12,6 +12,11 @@ export const GOOGLE_ROUTER_MINIMUM = '0.40.0';
 // by the manager, but sends no event: the watchdog says it too old, with the command that upgrades it.
 export const GOOGLE_REPORT_MINIMUM = '0.41.0';
 
+// The first router whose `settings` action takes a workload's fallback types, on both clouds, and whose AWS onboarder offboards a
+// workload that is down with `force` (one router release brings both): the API's and the operations' refusals of an older
+// router name it. packages/fleet/test/standalone-router.test.ts ties it to the router's checkout.
+export const FORCE_AND_FALLBACKS_ROUTER = '0.46.0';
+
 // A known version below a floor, by major.minor.patch alone (a dev router's 0.40.0-dev.1 meets 0.40.0, 0.39.0-dev.3 doesn't;
 // the registry keeps the version as the router reports it); an unknown one ('' or not a version) is called, and its answer
 // says.
