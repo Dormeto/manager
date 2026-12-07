@@ -201,6 +201,25 @@ describe('operations', () => {
     }
   });
 
+  // The router's onboarder refuses a `databases` entry without an id itself (router README, "The onboarder's refusals":
+  // `databases: an entry needs an id: the RDS instance or cluster identifier`, and `databases: must be a list of { kind, id }
+  // entries`). A user of this API never meets those words: each such body (the router's own test's list) is a 400 here, in
+  // the API's words, before any operation starts.
+  it('refuses each database entry the onboarder refuses for its missing id before any operation, in the API\'s own words', async () => {
+    const s = setup();
+    const form = 'is not an RDS instance or cluster: give {"kind": "rds-instance" or "rds-cluster", "id": "<identifier>"}';
+    const refusedByRouter = [[{ kind: 'rds-instance' }], [{}], [{ kind: 'rds-cluster', id: null }], [{ kind: 'rds-instance', id: 'shop-db' }, { kind: 'rds-instance', id: 7 }], [null], [{ id: '' }]];
+    for (const databases of refusedByRouter) {
+      const res = await s.api(event('POST', '/api/operations', 'dmt-operator', { type: 'onboard', candidateId: TG, databases }));
+      const bad = databases.find((d) => typeof (d as { id?: unknown } | null)?.id !== 'string' || !(d as { id: string }).id);
+      expect([res.statusCode, json(res)], JSON.stringify(databases)).toEqual([400, { error: 'bad_request', message: `databases: ${JSON.stringify(bad)} ${form}` }]);
+      expect(json(res).message).not.toContain('an entry needs an id');
+    }
+    const noList = await s.api(event('POST', '/api/operations', 'dmt-operator', { type: 'onboard', candidateId: TG, databases: 'shop-db' }));
+    expect([noList.statusCode, json(noList)]).toEqual([400, { error: 'bad_request', message: 'databases must be a list' }]);
+    expect(s.created).toEqual([]);
+  });
+
   it('lists and reads the manager\'s update operations for administrators only, whatever the perimeter', async () => {
     const op = setup().operation;
     const onboard = { ...op('onboard', {}), target: { account: MANAGER, region: 'eu-west-3' } };

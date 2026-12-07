@@ -15,6 +15,17 @@ roles under `/dormeto/router/`), and the role may only create roles there carryi
 `DmtRouterBoundary`, and change or delete only `dmtr-*` resources, never a router written in Terraform nor the manager. In the manager's account both are created by the `access` module (see below); one operation at a
 time per target group, router or workload, one per load balancer (lock), three per account and region.
 
+**What the AWS onboarder refuses.** The `preview`, `onboard` and `offboard` steps are the manager's only calls of a
+router's onboarder, each sent with `refusals: true`. A request the onboarder understands and declines (a database RDS
+does not find, a target group or a resource that became another workload since the preview, an offboarding of a
+workload that is not awake or that Terraform wrote) fails its step at once with the onboarder's words, and the
+operation's error names the step (`offboard: cannot offboard shop: it is ASLEEP, wake it first`): an answer
+`{ refused: { code, message } }` from a router that answers its refusals, a Lambda error with the same words from an
+earlier one. A preview's `problems` fail the `preview` step the same way. No such step is tried again: only what AWS
+names transient is (a throttled call, a resource in use). A `databases` entry without an `id` never reaches the
+router: the API refuses it before the operation (400, `databases: … is not an RDS instance or cluster: give {"kind":
+"rds-instance" or "rds-cluster", "id": "<identifier>"}`).
+
 ## Standalone workloads
 
 A standalone workload (AWS here, Google Cloud [below](#on-google-cloud)) is one resource that no load balancer rule uses: an EC2 instance outside an Auto Scaling

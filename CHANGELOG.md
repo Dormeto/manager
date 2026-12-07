@@ -52,6 +52,15 @@ CLI script, of the same release).
   workload). The hours it then sleeps are priced in the savings instead of listed as not priced. A release that finds
   nothing running, after a nap that failed once it had scaled a group or a service to 0, names nothing: that sleep
   stays not described. A workload found stopped by someone else still names nothing.
+- **The onboarder's refusals are answers (router):** a request the AWS onboarder understands and declines (an onboarding
+  its preview refuses, a target group or resource that is already a workload, a database RDS does not find, offboarding
+  a Terraform workload or one that is not awake, an unknown action) is now a successful invocation answering `{ refused:
+  { code, message } }` to a caller that sends `refusals: true`, with the controller's codes (`invalid`, `conflict`,
+  `unsupported`) and the words its error had. Every manager since 0.22.0 sends the flag and reads the answer, so an
+  operation's step fails with the same message; the onboarder function's `Errors` metric no longer counts a refusal. A
+  failure (throttling, a missing permission, an undo left incomplete) stays a Lambda error. A `databases` entry without
+  an `id` is refused (`databases: an entry needs an id: the RDS instance or cluster identifier`), never read as the
+  region's first RDS instance.
 
 ## 0.28.0 — 2026-12-06
 
