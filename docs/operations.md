@@ -32,8 +32,10 @@ offboard with force, which leaves its backends down`. `POST /api/operations` wit
 on both clouds (the boolean; another value is a 400, `force: must be true or false`). A workload that `locate` finds in
 another state than `AWAKE` is then not woken: `pause` and `wait awake` are skipped (`forced: it is ASLEEP and is not
 woken`), the router's `offboard` is asked with `force: true`, removes what the onboarding added and leaves the backends
-as they are, down. One found awake is paused and offboarded as without force. What the router answers is kept on the
-operation, `result`, each field absent when the router names none:
+as they are, down: it starts nothing and sizes nothing, with one exception on AWS, a Kubernetes workload's replicas,
+which the router gives back (its step `restore replicas`) with no wait for a healthy pod, so that its pods start again.
+One found awake is paused and offboarded as without force. What the router answers is kept on the operation, `result`,
+each field absent when the router names none:
 
 - `left`: each backend left down, `kind` and `id` as the workload's status names its backends (`instance`, `asg`, `ecs`,
   `rds-instance`, `rds-cluster`, `k8s`, `cloudsql-instance`). On AWS they are the ones the last nap recorded, with what
@@ -60,6 +62,26 @@ takes `force` at every version the manager calls, in any state; what its `locate
 dashboard, the workload view's Offboard confirmation offers it for a workload that is not awake. The workload leaves the
 fleet at its router's next check, as after any offboarding; its history then ends with an entry to `UNKNOWN` ([State
 history](#state-history)).
+
+An `offboard` step can run again once the router has offboarded (its answer lost on the way back, the operation not
+saved, the workflow's retry of the function): the router then has nothing to answer of what it left down. For a workload
+that was down at `locate`, `result.notGivenBack` then holds one sentence, which is also the step's detail: `router
+<name> had already offboarded <id> when this step asked (an earlier attempt of this step whose answer was lost, or
+someone else since the locate), so what it left down was not answered again: the router's log line Offboarded names it;
+at the locate it was ASLEEP, its backends: instance i-0aaa (stopped), RDS instance shop-db (stopped)`. The backends are
+the ones the router's status named at `locate`, with their state then on AWS, their names alone on Google Cloud;
+`result` has no `left` then.
+
+**A failed offboarding leaves the workload paused.** The `pause` step pauses it with the reason `offboarding`, and an
+AWS router writes its own pause with that reason, which also holds its scheduled wakes (`keepAsleep`), before it answers
+an `offboard`, also one it refuses (a wake in flight, a router too old for force); a Google Cloud router writes none.
+Nothing lifts either when the operation fails: paused, the workload is never napped again, and with the AWS router's
+pause an asleep one is not woken by its schedule. So when a `pause`, `wait awake` or `offboard` step fails, with or
+without force, the operation reads the router's status, and when the workload has its own pause with that reason, the
+step's detail and the operation's error end with `; the workload stays paused (reason offboarding): never napped until
+it is resumed or offboarded again`, or `…: never napped and its scheduled wakes held until it is resumed or offboarded
+again` for the AWS router's. Resuming it (the workload view's Resume, `POST /api/workloads/{router}/{id}/resume`) or an
+offboarding that succeeds ends it. A status that cannot be read then leaves the failure's own words.
 
 ## Standalone workloads
 
@@ -391,6 +413,8 @@ the router reports it. The manager calls a router of 0.40.0 or later; only 0.41.
 - **A workload that is gone:** a check that no longer lists a workload removes its row. When its last state was not
   `AWAKE` (offboarded with force, its target group deleted while it slept), an inferred entry to `UNKNOWN` is written at
   that check, so its sleep ends there: a workload onboarded again under the same id inherits its history, and the time
-  in between is neither asleep nor priced.
+  in between is neither asleep nor priced. The entry is written before the row goes. A workload that a later check lists
+  again in a state that began before that entry (unlisted by one check, then back asleep) gets an entry from `UNKNOWN`
+  to its state at the check that lists it again, so its history does not stay unknown.
 - **API and dashboard:** `GET /api/workloads/{router}/{id}/history?days=1..31` answers the period's entries, phases,
   time per state and wakes (at most 5,000 entries, then `truncated`); the workload view's History card draws them.

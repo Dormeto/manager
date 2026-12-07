@@ -32,7 +32,10 @@ const idleInitial = ref<IdleForm>(idleFormOf(props.status.settings, ownIdle, clo
 const idle = ref<IdleForm>(JSON.parse(JSON.stringify(idleInitial.value)) as IdleForm);
 // Its fallback types, as the field's text; offered as its onboarding offers them: a standalone workload's by its own resource
 // (not a companion database), an HTTP one's by its cloud and its Kubernetes backend.
-const fallbacks = ref(fallbackTypesText(props.status.fallbackInstanceTypes));
+// `fallbacksInitial`: the list the dialog showed when it opened, which a save compares with, as the other settings do: the
+// view's poll refreshes the status under an open dialog, and a list someone set meanwhile is no change of this person's.
+const fallbacksInitial = ref(fallbackTypesText(props.status.fallbackInstanceTypes));
+const fallbacks = ref(fallbacksInitial.value);
 const takesFallbacks = computed(() => {
   const backends = props.status.backends ?? [];
   if (!standalone.value) return takesFallbackTypes({ cloud: cloud.value, kubernetes: backends.some((b) => b.kind === 'k8s') });
@@ -45,7 +48,8 @@ watch(() => props.modelValue, (open) => {
   form.value = { ...initial.value };
   idleInitial.value = idleFormOf(props.status.settings, ownIdle, cloud.value);
   idle.value = JSON.parse(JSON.stringify(idleInitial.value)) as IdleForm;
-  fallbacks.value = fallbackTypesText(props.status.fallbackInstanceTypes);
+  fallbacksInitial.value = fallbackTypesText(props.status.fallbackInstanceTypes);
+  fallbacks.value = fallbacksInitial.value;
   problem.value = '';
 });
 // What an idle signal gets when empty.
@@ -85,7 +89,7 @@ function save() {
   Object.assign(changes, idleFound.changes);
   // The list is sent whole when it changed, an empty one removing it.
   const types = fallbackTypesOf(fallbacks.value);
-  const listChanged = takesFallbacks.value && types.join() !== (props.status.fallbackInstanceTypes ?? []).join();
+  const listChanged = takesFallbacks.value && types.join() !== fallbackTypesOf(fallbacksInitial.value).join();
   const listRule = listChanged ? fallbackTypesRule(types, cloud.value) : true;
   if (listChanged) Object.assign(changes, { fallbackInstanceTypes: types });
   problem.value = found ?? idleFound.problem ?? (listRule === true ? '' : listRule);

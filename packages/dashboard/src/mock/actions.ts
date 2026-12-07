@@ -272,9 +272,12 @@ export function startOperation(d: Demo, body: Body, now: number) {
       const down = forced && w.state !== 'AWAKE';
       const notWoken = `forced: it is ${w.state} and is not woken`;
       // AWS's router refuses a wake or a nap in flight even so (its `conflict`): the offboard step fails with its words.
-      const busy = down && !google && (w.state === 'WAKING' || w.state === 'NAPPING') ? `cannot offboard ${w.workloadId}: it is ${w.state}, try again once it is done` : null;
+      // The router has paused it by then (reason offboarding, its scheduled wakes held), which the failure says, as the engine does.
+      const refused = down && !google && (w.state === 'WAKING' || w.state === 'NAPPING');
+      const busy = refused ? `cannot offboard ${w.workloadId}: it is ${w.state}, try again once it is done; the workload stays paused (reason offboarding): never napped and its scheduled wakes held until it is resumed or offboarded again` : null;
+      if (refused) w.pauses = [...w.pauses.filter((p) => p.exclusionId), { scope: 'workload', by: ME, at: iso(now), reason: 'offboarding', until: null, keepAsleep: true }];
       const left = down ? leftDown(w) : null;
-      const did = google ? 'url map, waker backend service, workload configuration' : 'restore rules, waker target group, untag backends, workload configuration';
+      const did = google ? 'restore URL map, waker backend service, workload configuration' : 'restore rules, waker target group, untag backends, workload configuration';
       if (!down) wake(w, 'pause', now);
       op = {
         id, type, target: { ...where, router: router.name, workloadId: w.workloadId }, input: { router: router.name, ...where, workloadId: w.workloadId, ...(forced ? { force: true } : {}) }, context: { name: w.name },

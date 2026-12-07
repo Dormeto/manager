@@ -543,7 +543,8 @@ export function operationView(op: DemoOperation, now: number): Operation {
   return {
     id: op.id, type: op.type, target: op.target, input: op.input, ...(op.context ? { context: op.context } : {}), status, steps, cursor, by: op.by,
     createdAt: iso(op.createdAt), updatedAt: iso(last), ...(status !== 'running' ? { finishedAt: iso(last) } : {}), ...(status === 'failed' && op.error ? { error: op.error } : {}),
-    ...(status === 'succeeded' && op.result ? { result: op.result } : {}),
+    // Kept from its offboard step on, as the engine keeps it: also while a later step runs, or once one failed.
+    ...(op.result && steps.some((s) => s.name === 'offboard' && s.status === 'done') ? { result: op.result } : {}),
   };
 }
 

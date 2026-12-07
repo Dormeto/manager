@@ -95,8 +95,9 @@ export interface CloudWords {
   databasesHint: string;
   fallbacksHint: string;
   fallbacksRule: string;
-  // What offboarding a workload and waking it do.
+  // What offboarding a workload and waking it do; `offboardingForced`: with the confirmation's force box ticked, no wake.
   offboarding: string;
+  offboardingForced: string;
   waking: string;
   // Organization access: why onboarding is refused, what the manager holds there (a row's chip, with or without access, and
   // the counts' "without the … role"), the procedure and its link's text.
@@ -156,6 +157,8 @@ const AWS: CloudWords = {
   fallbacksHint: 'EC2 instances only, comma separated, in order: tried when AWS has no capacity for their own type at a wake; their own type comes back at the next nap',
   fallbacksRule: 'At most 5 EC2 instance types, for example t3a.medium, m6i.large',
   offboarding: 'The workload is woken, then Dormeto removes what onboarding added: the waker from its rules, the waker target group, the tags. A workload written in Terraform is '
+    + 'offboarded by removing its workload module.',
+  offboardingForced: 'The workload is not woken. Dormeto removes what onboarding added: the waker from its rules, the waker target group, the tags. A workload written in Terraform is '
     + 'offboarded by removing its workload module.',
   waking: 'The backends start now; the route switches back to the application once a target is healthy.',
   noCommand: 'Its account has no command role',
@@ -257,6 +260,7 @@ const GOOGLE_CLOUD: CloudWords = {
   fallbacksHint: 'VMs only, comma separated, in order: tried when Compute Engine has no capacity for their own type at a wake; their own type comes back at the next nap',
   fallbacksRule: 'At most 5 Compute Engine machine types, each once, for example e2-medium, n2-standard-4',
   offboarding: 'The workload is woken, then Dormeto removes what onboarding added: its waker backend service, its routing in the URL map, the tags.',
+  offboardingForced: 'The workload is not woken. Dormeto removes what onboarding added: its waker backend service, its routing in the URL map, the tags.',
   waking: 'The backends start now; the route switches back to the application once its backend service\'s health check passes.',
   noCommand: 'Its project cannot be acted in',
   accessHolder: 'account',

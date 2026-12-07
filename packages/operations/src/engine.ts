@@ -184,14 +184,42 @@ const notWoken = (op: Operation) => `forced: it is ${op.context.state} and is no
 const UNFORCED = /^cannot offboard .+: it is [A-Z]+, wake it first$/;
 // What a wake that does not come is told, after the Google Cloud router's words for its own (gcp/src/onboarding.mjs's awaken).
 const FORCE_ADVICE = 'fix that and try again, or offboard with force, which leaves its backends down';
-// A backend the Google Cloud router left down, from its configuration, as its status names it (gcp/src/actions.mjs's kinds).
-const GOOGLE_KINDS: Record<string, string> = { vm: 'instance', mig: 'asg', cloudsql: 'cloudsql-instance', pods: 'k8s' };
+// A backend the Google Cloud router left down, from its configuration, as its status names it (gcp/src/actions.mjs's kinds). A GKE
+// workload's is `k8s` in both; the manager offboards none (its locate refuses them).
+const GOOGLE_KINDS: Record<string, string> = { vm: 'instance', mig: 'asg', cloudsql: 'cloudsql-instance' };
 const GOOGLE_LEFT: Record<string, string> = { instance: 'VM', asg: 'managed instance group', 'cloudsql-instance': 'Cloud SQL instance' };
 function googleLeft(backend: Record<string, unknown>): LeftBackend {
   const kind = GOOGLE_KINDS[String(backend.kind)] ?? String(backend.kind);
   return { kind, ...(typeof backend.name === 'string' ? { id: backend.name } : {}), ...(typeof backend.location === 'string' ? { location: backend.location } : {}) };
 }
 const googleLeftText = (b: LeftBackend) => `${GOOGLE_LEFT[b.kind] ?? b.kind} ${b.location ? `${b.location}/` : ''}${b.id ?? ''}`;
+// The workload's backends at the locate of a forced offboarding, as the router's status names them: kept for a step that has no
+// answer to say what was left down (alreadyOffboarded). AWS's status reads their state; Google Cloud's names them only.
+type LocatedBackend = { kind: string; id: string; location?: string; status?: string };
+function locatedBackends(op: Operation, backends: unknown): void {
+  if (op.input.force !== true || !Array.isArray(backends)) return;
+  op.context.backends = backends.filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object' && typeof b.kind === 'string' && typeof b.id === 'string')
+    .map((b): LocatedBackend => ({ kind: b.kind as string, id: b.id as string, ...(typeof b.location === 'string' ? { location: b.location } : {}), ...(typeof b.status === 'string' ? { status: b.status } : {}) }));
+}
+const locatedText = (b: LocatedBackend, google: boolean) => `${google ? googleLeftText(b) : `${KIND_TEXT[b.kind] ?? b.kind} ${b.kind === 'ecs' ? b.id.split(':service/').at(-1) : b.id}`}${b.status ? ` (${b.status})` : ''}`;
+// A forced offboarding of a workload that was down, whose step finds the router without it: an earlier attempt of the step
+// offboarded it and its answer never arrived (the workflow ran the function again, the invoke failed once the function had run,
+// the operation could not be saved), or someone else did since the locate. Nothing answers what was left down then, and the
+// operation must not look as if nothing was: one sentence, the result's and the step's, says where it is.
+function alreadyOffboarded(op: Operation): string {
+  const google = onGoogle(op.target);
+  const backends = ((op.context.backends ?? []) as LocatedBackend[]).map((b) => locatedText(b, google));
+  const sentence = `router ${op.target.router} had already offboarded ${op.target.workloadId} when this step asked (an earlier attempt of this step whose answer was lost, or someone else since the locate), `
+    + `so what it left down was not answered again: the router's log line Offboarded names it; at the locate it was ${op.context.state}${backends.length ? `, its backends: ${backends.join(', ')}` : ''}`;
+  op.result = { notGivenBack: [sentence] };
+  return sentence;
+}
+// The offboarding's pause (reason `offboarding`: the operation's pause step asks it, and an AWS router writes its own, which also
+// holds the scheduled wakes, before it answers) stays when the operation fails after it: nothing lifts it, and a failed step
+// says so, on the word of the router's status, in the words of a pause (never napped until resumed).
+const PAUSED_STEPS = ['pause', 'wait awake', 'offboard'];
+const pausedText = (pause: { keepAsleep?: unknown }) => `the workload stays paused (reason offboarding): never napped${pause.keepAsleep === true ? ' and its scheduled wakes held' : ''} until it is resumed or offboarded again`;
+
 // What the router's offboarding answers besides its steps is kept on the operation (`result`: `left`, `notGivenBack`, `fallbacks`,
 // each as answered, absent when not) and said after the steps it did. AWS's `notGivenBack` has a sentence for each backend left
 // down, naming it; Google Cloud's names what the router could not give back, its `left` the backends by their configuration.
@@ -206,6 +234,8 @@ function offboarded(op: Operation, answer: { steps?: { name: string; status: str
   const notGivenBack = listed(answer?.notGivenBack, isText);
   const fallbacks = listed(answer?.fallbacks, isFallback);
   const result: OffboardResult = { ...(left ? { left } : {}), ...(notGivenBack?.length ? { notGivenBack } : {}), ...(fallbacks?.length ? { fallbacks } : {}) };
+  // AWS's router that no longer has the workload answers its steps, none done, and no `left`: offboarded already.
+  if (!google && forcedDown(op) && !left && !(answer?.steps ?? []).some((x) => x.status === 'done')) return alreadyOffboarded(op);
   if (Object.keys(result).length) op.result = result;
   const down = google ? (left ?? []).map(googleLeftText) : notGivenBack?.length ? notGivenBack : (left ?? []).map((b) => `${b.kind} ${b.id ?? ''}`.trim());
   return [
@@ -736,6 +766,7 @@ export function createEngine(deps: EngineDeps) {
     op.context.wakeTimeoutSeconds = status.settings?.wakeTimeoutSeconds ?? 600;
     op.context.name = status.name ?? workloadId;
     op.context.state = status.state;
+    locatedBackends(op, status.backends);
     const vms: { zone: string; id: string; name?: string }[] = [];
     const groups: { kind: 'zonal' | 'regional'; location: string; id: string; name?: string }[] = [];
     const databases: { name: string; region: string }[] = [];
@@ -776,6 +807,7 @@ export function createEngine(deps: EngineDeps) {
       result = await invokeRouter(op, 'onboarder', { action: 'offboard', workloadId: op.target.workloadId, by: op.by, ...forceOf(op) });
     } catch (err) {
       if ((err as { code?: unknown }).code !== 'not_found') throw err;
+      if (forcedDown(op)) return { status: 'done', detail: alreadyOffboarded(op) };
       return { status: 'done', detail: `the router no longer has workload ${op.target.workloadId}: offboarded already` };
     }
     return { status: 'done', detail: offboarded(op, result) };
@@ -1085,6 +1117,18 @@ export function createEngine(deps: EngineDeps) {
     return { status: 'done' };
   }
 
+  // The offboarding's pause, when the router's status shows the workload has one: its own, no exclusion's nor its router's. A
+  // status that cannot be read says nothing: the failure keeps its own words.
+  async function offboardingPause(op: Operation): Promise<{ keepAsleep?: unknown } | null> {
+    try {
+      const status = await invokeRouter(op, 'controller', { action: 'status', workloadId: op.target.workloadId });
+      const pauses = (Array.isArray(status?.pauses) ? status.pauses : []) as { scope?: unknown; reason?: unknown; keepAsleep?: unknown; exclusionId?: unknown }[];
+      return pauses.find((p) => p?.reason === 'offboarding' && p.scope === 'workload' && !p.exclusionId) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   async function run(op: Operation, name: string): Promise<Outcome> {
     if (name.startsWith('install ')) {
       if (op.type === 'onboard' && !installing(op)) return { status: 'skipped' };
@@ -1356,6 +1400,7 @@ export function createEngine(deps: EngineDeps) {
         // The name people see (routers 0.20.0 and later), for the operation's title.
         op.context.name = status?.name ?? op.target.workloadId;
         op.context.state = status?.state;
+        locatedBackends(op, status?.backends);
         return { status: 'done', detail: `${op.context.name} ${status?.state}${op.context.resourceMissing ? ', its resource missing' : ''}` };
       }
       case 'lock load balancer': {
@@ -1541,8 +1586,10 @@ export function createEngine(deps: EngineDeps) {
         await records.putOperation(op);
         return { done: false, waitSeconds: err instanceof RetryLater ? err.seconds : 10 };
       }
-      const message = err instanceof SlotBusy ? `waited more than ${SLOT_WAIT_MAX / 60 / MINUTE} hours for a slot: ${err.message}`
+      const failure = err instanceof SlotBusy ? `waited more than ${SLOT_WAIT_MAX / 60 / MINUTE} hours for a slot: ${err.message}`
         : err instanceof Busy ? `${err.message} since more than ${BUSY_MAX / MINUTE} minutes` : (err as Error).message;
+      const paused = op.type === 'offboard' && PAUSED_STEPS.includes(step.name) ? await offboardingPause(op) : null;
+      const message = paused ? `${failure}; ${pausedText(paused)}` : failure;
       step.status = 'failed';
       step.detail = message;
       step.finishedAt = iso(now());

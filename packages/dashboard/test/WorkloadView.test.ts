@@ -17,6 +17,7 @@ import { api } from '../src/api';
 import StateBar from '../src/components/StateBar.vue';
 import { barSavings } from '../src/costs';
 import { exactTime } from '../src/format';
+import { cloudWords } from '../src/cloud-words';
 
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 // Awake for 35 minutes; the run last written 5 minutes ago (a nap request at the last idle check: no state change).
@@ -1173,15 +1174,28 @@ describe('a Google Cloud workload', () => {
     };
     for (const fixture of [google, { ...status, state: 'FAILED' }, { ...status, state: 'ASLEEP' }]) {
       const down = await confirmation(fixture);
+      const words = cloudWords(fixture === google ? 'gcp' : 'aws');
       expect(down.dialog.querySelector('[data-test="offboard-force"]')!.textContent).toContain('Do not wake it first (force)');
       expect(down.dialog.textContent).toContain('Its backends stay down: the operation names each one and what to put back.');
       expect(down.box!.checked).toBe(false);
+      expect([down.dialog.textContent!.includes(words.offboarding), down.dialog.textContent!.includes('is woken')]).toEqual([true, true]);
       down.box!.click();
       await flushPromises();
+      // Ticked, the confirmation no longer says the workload is woken.
+      expect([down.dialog.textContent!.includes(words.offboardingForced), down.dialog.textContent!.includes('is woken')]).toEqual([true, false]);
       expect(await down.start()).toEqual({ type: 'offboard', router: 'dmtr-dev', workloadId: '5cdfbf844b925bf8', force: true });
       expect(down.wrapper.text()).toContain('Offboarding started (operation op-9): the workload is not woken, its instrumentation is removed and its backends stay down.');
       down.wrapper.unmount();
     }
+    // An AWS Kubernetes workload's replicas are given back by a forced offboarding: its pods start, and the sentences say so.
+    const pods = await confirmation({ ...status, state: 'ASLEEP', backends: [{ kind: 'k8s', id: 'dev-eks/shop/Deployment/web', status: 'stopped', cluster: 'dev-eks', replicas: 2, keda: false, switch: 'ingress' }] });
+    expect(pods.dialog.textContent).toContain('Its replicas are given back, so its pods start again; what else its nap stopped stays down, and the operation names it and what to put back.');
+    expect(pods.dialog.textContent).not.toContain('Its backends stay down');
+    pods.box!.click();
+    await flushPromises();
+    expect(await pods.start()).toMatchObject({ force: true });
+    expect(pods.wrapper.text()).toContain('Offboarding started (operation op-9): the workload is not woken, its instrumentation is removed and its replicas are given back.');
+    pods.wrapper.unmount();
     // Awake: nothing to force, and the request as before.
     const awake = await confirmation(status);
     expect([awake.box, awake.dialog.textContent!.includes('stay down')]).toEqual([null, false]);

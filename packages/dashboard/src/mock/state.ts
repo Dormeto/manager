@@ -137,7 +137,7 @@ export interface DemoOperation {
   createdAt: number;
   steps: PlannedStep[];
   error?: string;
-  result?: OffboardResult; // what a forced offboarding left down, shown once it succeeded
+  result?: OffboardResult; // what a forced offboarding left down, shown from its offboard step on
   effect?: (at: number) => void;
   applied: boolean;
 }

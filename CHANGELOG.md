@@ -56,31 +56,49 @@ CLI script, of the same release).
 - **Offboarding with force, on both clouds:** `POST /api/operations` with `type: "offboard"` takes `force: true` (Google
   Cloud's name; the boolean alone, another value is a 400, `force: must be true or false`): a workload that is not awake
   when the operation locates it is not woken. Its `pause` and `wait awake` steps are skipped (`forced: it is ASLEEP and
-  is not woken`), the router's `offboard` is asked with `force: true`, and its backends stay down. What the router
-  answers of them is kept on the operation, `result` (`GET /api/operations/{id}` and the list): `left`, each backend
-  left down (`kind` and `id` as the workload's status names its backends; on AWS with what the nap recorded of it, on
-  Google Cloud with its zone or region, `location`), `notGivenBack`, the sentences (on AWS one for each backend, saying
-  what its owner puts back: `instance i-0aaa is stopped: start it`; on Google Cloud what the router could not give back,
-  an autoscaler still off), and `fallbacks`, the instances still on a fallback type, which a Google Cloud offboarding
-  without force names too. Each is absent when the router names none, and `result` with them. The `offboard` step's
-  detail says them after the steps the router did (`…; left down: …; not given back: …; on a fallback type: i-0aaa on
-  t3a.medium, its own is t3.medium`), so the Operations view shows them. A workload awake at the locate is paused and
-  offboarded as without force. An AWS router known to be older than 0.46.0 is refused before the operation (409
-  `conflict`, `router <name> is older than 0.46.0: upgrade it to offboard with force`), and an older one whose version
-  is not known fails its `offboard` step with the same words; a Google Cloud router takes it at any version the manager
-  calls. A wake or a nap in flight fails the step on AWS in the router's words (`cannot offboard shop: it is WAKING, try
-  again once it is done`), and so does a wake that starts while the router offboards (`offboard of shop incomplete: …
-  offboard it again once it is done, which finishes it`): the step is not tried again, and the same request once the
-  workload is awake finishes it. Without force, a wake that does not come now says what to do: `wait awake: still FAILED
-  after the wake timeout; fix that and try again, or offboard with force, which leaves its backends down`. The audit
-  log's `operation-offboard` line says `started <id>, forced`. In the dashboard, the workload view's Offboard
-  confirmation has a box for a workload that is not awake (Do not wake it first (force)), with a sentence saying its
-  backends stay down; the demo does the same. Discovery's Offboard, which has no confirmation, never forces.
+  is not woken`), the router's `offboard` is asked with `force: true`, and its backends stay down (on AWS a Kubernetes
+  workload's replicas are given back, so its pods start again). What the router answers of them is kept on the
+  operation, `result` (`GET /api/operations/{id}` and the list): `left`, each backend left down (`kind` and `id` as the
+  workload's status names its backends; on AWS with what the nap recorded of it, on Google Cloud with its zone or
+  region, `location`), `notGivenBack`, the sentences (on AWS one for each backend, saying what its owner puts back:
+  `instance i-0aaa is stopped: start it`; on Google Cloud what the router could not give back, an autoscaler still off),
+  and `fallbacks`, the instances still on a fallback type, which a Google Cloud offboarding without force names too.
+  Each is absent when the router names none, and `result` with them. The `offboard` step's detail says them after the
+  steps the router did (`…; left down: …; not given back: …; on a fallback type: i-0aaa on t3a.medium, its own is
+  t3.medium`), so the Operations view shows them. When the step runs again once the router has offboarded (its answer
+  lost, the operation not saved), nothing answers what was left down: `result.notGivenBack` and the step's detail then
+  say so in one sentence, `router <name> had already offboarded <id> when this step asked (…), so what it left down was
+  not answered again: the router's log line Offboarded names it; at the locate it was ASLEEP, its backends: instance
+  i-0aaa (stopped), …`. A workload awake at the locate is paused and offboarded as without force. An AWS router known to
+  be older than 0.46.0 is refused before the operation (409 `conflict`, `router <name> is older than 0.46.0: upgrade it
+  to offboard with force`), and an older one whose version is not known fails its `offboard` step with the same words; a
+  Google Cloud router takes it at any version the manager calls. A wake or a nap in flight fails the step on AWS in the
+  router's words (`cannot offboard shop: it is WAKING, try again once it is done`), and so does a wake that starts while
+  the router offboards (`offboard of shop incomplete: … offboard it again once it is done, which finishes it`): the step
+  is not tried again, and the same request once the workload is awake finishes it. Without force, a wake that does not
+  come now says what to do: `wait awake: still FAILED after the wake timeout; fix that and try again, or offboard with
+  force, which leaves its backends down`. The audit log's `operation-offboard` line says `started <id>, forced`. In the
+  dashboard, the workload view's Offboard confirmation has a box for a workload that is not awake (Do not wake it first
+  (force)), with a sentence saying its backends stay down, or, for a Kubernetes workload, that its replicas are given
+  back and its pods start again; ticked, the confirmation says the workload is not woken. The demo does the same.
+  Discovery's Offboard, which has no confirmation, never forces.
 - **History: a workload gone while it was down no longer stays asleep:** when a check no longer lists a workload whose
   last state was not `AWAKE` (a forced offboarding, a target group deleted asleep), its history gets an inferred entry
   to `UNKNOWN` at that check. Its last entry used to stay, so a workload onboarded again under the same id, which
   inherits its records, showed the whole time in between as asleep and its savings counted it. An awake one's history is
-  as before.
+  as before. The entry is written before the row is removed, so a removal that fails loses none; and a workload unlisted
+  by one check and listed again in the state it had gets an entry from `UNKNOWN` to that state at the check that lists
+  it again, where its history stayed unknown.
+- **A failed offboarding says that the workload stays paused:** the operation's `pause` step pauses the workload (reason
+  `offboarding`), and an AWS router writes its own pause with that reason, which also holds its scheduled wakes, before
+  it answers an `offboard`, also one it refuses. Nothing lifts them when the operation fails, and nothing said so: the
+  workload was never napped again, and a forced offboarding refused for a wake in flight, or by a router too old for it,
+  left an asleep workload that its schedule no longer woke. They still stay (a plain offboarding that fails keeps its
+  pause as before); a `pause`, `wait awake` or `offboard` step that fails now reads the router's status and, when the
+  workload has its own pause with that reason, ends its detail and the operation's error with `; the workload stays
+  paused (reason offboarding): never napped until it is resumed or offboarded again`, or `…: never napped and its
+  scheduled wakes held until it is resumed or offboarded again` for the AWS router's, with or without force, on both
+  clouds. The error's start is unchanged.
 - **Google Cloud: a workload's last request and nap estimate (router):** the status of a Google Cloud workload behind
   a load balancer answers `lastRequestAt` and `nap` (`eligibleAt`, `latestAt`, `inSeconds`), as an AWS one does, so
   the dashboard's Nap and Last request lines are filled; both were empty. They come from what the idle check keeps on

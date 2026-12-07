@@ -157,6 +157,39 @@ describe('a workload\'s settings dialog', () => {
     expect(w.emitted('submit')).toEqual([[{ idleMinutes: 45 }]]);
   });
 
+  // The view's poll refreshes the status under an open dialog: what changed is what the person changed since the dialog opened,
+  // never the difference with a list someone else set meanwhile.
+  it('a list set elsewhere while the dialog is open is not wiped by saving another setting, nor sent back when it changed elsewhere', async () => {
+    const setIdle = async () => {
+      const idle = document.querySelector('[data-test="setting-idleMinutes"] input') as HTMLInputElement;
+      idle.value = '45';
+      idle.dispatchEvent(new Event('input'));
+      await flushPromises();
+    };
+    // Opened with no list; someone sets one; the idle window alone is saved.
+    const empty = await openSettings({ ...HTTP, cloud: 'aws' });
+    await empty.setProps({ status: { ...HTTP, cloud: 'aws', fallbackInstanceTypes: ['t3a.medium'] } as never });
+    await flushPromises();
+    expect(field()!.value).toBe('');
+    await setIdle();
+    await save();
+    expect(empty.emitted('submit')).toEqual([[{ idleMinutes: 45 }]]);
+    empty.unmount();
+    mounted.pop();
+    // Opened with a list; it is changed elsewhere; another setting is saved: the list the dialog still shows is not sent.
+    const listed = await openSettings({ ...HTTP, cloud: 'aws', fallbackInstanceTypes: ['t3a.medium'] });
+    await listed.setProps({ status: { ...HTTP, cloud: 'aws', fallbackInstanceTypes: ['m5.large', 'm6i.large'] } as never });
+    await flushPromises();
+    expect(field()!.value).toBe('t3a.medium');
+    await setIdle();
+    await save();
+    expect(listed.emitted('submit')).toEqual([[{ idleMinutes: 45 }]]);
+    // What the person then changes in the field is sent, whatever the status says by now.
+    await type('m5.large, m6i.large');
+    await save();
+    expect(listed.emitted('submit')!.at(-1)).toEqual([{ idleMinutes: 45, fallbackInstanceTypes: ['m5.large', 'm6i.large'] }]);
+  });
+
   it('refuses a list that is not its cloud\'s, in the cloud\'s rule, as its other problems are shown, and sends nothing', async () => {
     const aws = await openSettings({ ...HTTP, cloud: 'aws' });
     await type('e2-medium');

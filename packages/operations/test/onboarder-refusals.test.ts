@@ -60,11 +60,21 @@ function setup({ flag = true } = {}) {
     router: { name: 'dmt-dev', wakerFunctionName: 'dmt-dev-waker', wakerFunctionArn: r.WAKER_ARN },
     now: () => now, sleep: async () => {}, log: { info() {}, warn() {}, error() {} },
   });
-  // The controller, as far as the steps around the onboarder's read it: the workload awake, written by the manager.
+  // The controller, as far as the steps around the onboarder's read it: the workload awake, written by the manager, with the
+  // pause the store holds of it as the router shows one (the operation's own, then the onboarder's, which replaces it).
   const controller = (event: Json): Json => {
+    const pause = a.items.get(`${event.workloadId}/PAUSE`);
     switch (event.action) {
-      case 'status': return { state: 'AWAKE', name: 'shop', source: 'manager', route: 'app', issues: [], targetGroupArn: tg, rules: [{ arn: rule }], settings: { wakeTimeoutSeconds: 600 } };
-      case 'pause': return { pause: {}, woken: [] };
+      case 'status':
+        // As the controller answers a workload it no longer has.
+        if (!a.items.has(`${event.workloadId}/CFG`)) throw new Error(`no workload ${event.workloadId}`);
+        return {
+          state: 'AWAKE', name: 'shop', source: 'manager', route: 'app', issues: [], targetGroupArn: tg, rules: [{ arn: rule }], settings: { wakeTimeoutSeconds: 600 },
+          pauses: pause ? [{ scope: 'workload', by: pause.by, at: new Date(pause.at).toISOString(), reason: pause.reason, until: null, keepAsleep: pause.keepAsleep === true }] : [],
+        };
+      case 'pause':
+        a.items.set(`${event.workloadId}/PAUSE`, { by: event.by, at: now, reason: event.reason, keepAsleep: event.keepAsleep === true });
+        return { pause: {}, woken: [] };
       default: throw new Error(`unknown action: ${event.action}`);
     }
   };
@@ -128,9 +138,15 @@ const onboardedAs = (id: string) => (s: World) => s.onboarding.onboard({ workloa
 const offboard = (s: World) => s.engine.create('offboard', { router: 'dmt-dev', account: ACCOUNT, region: REGION, workloadId: 'shop' }, 'ops@example.com');
 const onboard = (input: Json = {}) => (s: World) => s.engine.create('onboard', { candidateId: s.tg, name: 'Shop', settings: {}, ...input }, 'ops@example.com');
 
+// What a failed offboarding ends with, after the router's words, when the workload is left paused for it (the engine reads the
+// router's status): the onboarder's own pause, written before it answers, which also holds the scheduled wakes; or the one the
+// operation's pause step asked, when the onboarder refused before writing its own.
+const PAUSED = '; the workload stays paused (reason offboarding): never napped until it is resumed or offboarded again';
+const PAUSED_ASLEEP = '; the workload stays paused (reason offboarding): never napped and its scheduled wakes held until it is resumed or offboarded again';
+
 // Each refusal of the router's table that an operation can meet: what to arrange, the operation, what happens before one of
-// its steps, the step that asks the onboarder, and the code and words of its answer.
-interface Case { arrange?: (s: World) => unknown; start: (s: World) => Promise<{ id: string }>; before?: { step: string; run: (s: World) => unknown }; step: string; action: string; code: string; message: (s: World) => string }
+// its steps, the step that asks the onboarder, and the code and words of its answer; `kept`: what the operation adds to them.
+interface Case { arrange?: (s: World) => unknown; start: (s: World) => Promise<{ id: string }>; before?: { step: string; run: (s: World) => unknown }; step: string; action: string; code: string; message: (s: World) => string; kept?: string }
 const REFUSALS: Record<string, Case> = {
   'a preview with a database RDS does not find': {
     start: onboard({ databases: [{ kind: 'rds-instance', id: 'gone' }] }),
@@ -164,20 +180,21 @@ const REFUSALS: Record<string, Case> = {
       await onboardedAs('shop')(s);
       s.a.items.get('shop/RUN').state = 'ASLEEP';
     },
-    start: offboard, step: 'offboard', action: 'offboard', code: 'conflict', message: () => 'cannot offboard shop: it is ASLEEP, wake it first',
+    start: offboard, step: 'offboard', action: 'offboard', code: 'conflict', message: () => 'cannot offboard shop: it is ASLEEP, wake it first', kept: PAUSED_ASLEEP,
   },
   'an offboarding of a workload Terraform wrote': {
     arrange: async (s) => {
       await onboardedAs('shop')(s);
       delete s.a.items.get('shop/CFG').source;
     },
-    start: offboard, step: 'offboard', action: 'offboard', code: 'conflict', message: () => 'cannot offboard shop: written by Terraform, remove its workload module instead',
+    // Refused before the onboarder's pause: the operation's own stays.
+    start: offboard, step: 'offboard', action: 'offboard', code: 'conflict', message: () => 'cannot offboard shop: written by Terraform, remove its workload module instead', kept: PAUSED,
   },
 };
 
 describe.skipIf(!router)('the AWS onboarder\'s refusals, in an operation', () => {
   for (const [name, c] of Object.entries(REFUSALS)) {
-    it(`${name}: the ${c.step} step fails with the onboarder's words, once, as it did when the onboarder threw them`, async () => {
+    it(`${name}: the ${c.step} step fails with the onboarder's words, once, as it did when the onboarder threw them${c.kept ? ', and says the workload stays paused' : ''}`, async () => {
       const failed = async (flag: boolean) => {
         const s = setup({ flag });
         await c.arrange?.(s);
@@ -188,19 +205,20 @@ describe.skipIf(!router)('the AWS onboarder\'s refusals, in an operation', () =>
       };
       const answered = await failed(true);
       const message = c.message(answered.s);
+      const said = `${message}${c.kept ?? ''}`;
       // The manager asked for refusals, and the onboarder's invocation succeeded with one.
       expect([answered.last.event.action, answered.last.event.refusals, answered.last.functionError]).toEqual([c.action, true, undefined]);
       expect(answered.last.answer).toEqual({ refused: { code: c.code, message } });
       // The step and the operation say the onboarder's words, the step named; one attempt, no retry, nothing held.
       expect(answered.result).toEqual({ done: true, status: 'failed' });
-      expect([answered.op.status, answered.op.error]).toEqual(['failed', `${c.step}: ${message}`]);
-      expect([answered.step.status, answered.step.detail, answered.step.attempts, answered.step.retries]).toEqual(['failed', message, 1, undefined]);
+      expect([answered.op.status, answered.op.error]).toEqual(['failed', `${c.step}: ${said}`]);
+      expect([answered.step.status, answered.step.detail, answered.step.attempts, answered.step.retries]).toEqual(['failed', said, 1, undefined]);
       expect(answered.op.holds).toEqual({ locks: [], slots: [] });
       expect(answered.s.onboarder().filter((x) => x.event.action === c.action)).toHaveLength(1);
       // A router that throws its refusals (a function error): the same step, the same words.
       const thrown = await failed(false);
       expect([thrown.last.functionError, thrown.last.answer.errorMessage]).toEqual(['Unhandled', message]);
-      expect([thrown.op.error, thrown.step.status, thrown.step.detail, thrown.step.attempts, thrown.step.retries]).toEqual([answered.op.error, 'failed', message, 1, undefined]);
+      expect([thrown.op.error, thrown.step.status, thrown.step.detail, thrown.step.attempts, thrown.step.retries]).toEqual([answered.op.error, 'failed', said, 1, undefined]);
     });
   }
 
@@ -215,21 +233,21 @@ describe.skipIf(!router)('the AWS onboarder\'s refusals, in an operation', () =>
   });
 
   it('a failure stays a function error: the step fails with its words, the flag changing nothing', async () => {
-    const failures: [string, (s: World) => unknown, (s: World) => Promise<{ id: string }>, string, (s: World) => string][] = [
+    const failures: [string, (s: World) => unknown, (s: World) => Promise<{ id: string }>, string, (s: World) => string, string?][] = [
       ['an onboarding AWS throttles, undone', (s) => { s.a.state.fail.createRule = new Error('Rate exceeded'); }, onboard(), 'onboard', (s) => `cannot onboard ${s.workloadId}: Rate exceeded (undone)`],
       ['an offboarding left incomplete', async (s) => {
         await onboardedAs('shop')(s);
         s.a.state.fail.deleteTargetGroup = new Error('Throttling');
-      }, offboard, 'offboard', () => 'offboard of shop incomplete: waker target group: Throttling'],
+      }, offboard, 'offboard', () => 'offboard of shop incomplete: waker target group: Throttling', PAUSED_ASLEEP],
     ];
-    for (const [name, arrange, start, stepName, message] of failures) {
+    for (const [name, arrange, start, stepName, message, kept = ''] of failures) {
       for (const flag of [true, false]) {
         const s = setup({ flag });
         await arrange(s);
         const { op } = await s.drive((await start(s)).id);
         const last = s.onboarder().at(-1)!;
         expect([last.functionError, last.answer.errorMessage], name).toEqual(['Unhandled', message(s)]);
-        expect([op.error, op.steps.find((x) => x.name === stepName)!.status], name).toEqual([`${stepName}: ${message(s)}`, 'failed']);
+        expect([op.error, op.steps.find((x) => x.name === stepName)!.status], name).toEqual([`${stepName}: ${message(s)}${kept}`, 'failed']);
       }
     }
   });

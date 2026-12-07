@@ -753,6 +753,65 @@ describe('state history (R8)', () => {
     expect(view.phases.map((p) => [p.state, p.from, p.to])).toEqual([['AWAKE', T1, at(T1, 60)], ['ASLEEP', at(T1, 60), T2], ['UNKNOWN', T2, later], ['AWAKE', later, at(later, 60)]]);
   });
 
+  // The entry is written before the row goes: a write that fails brings the event back, which finds the row and ends its history
+  // then. The other way round, the row was gone and nothing said its sleep had ended.
+  it('a history write that fails once keeps the row: the check comes back, ends the history once and removes the row', async () => {
+    const s = setup();
+    await s.ingest(checked(T1, [workload('a'), workload('b')]));
+    await s.ingest(change('ASLEEP', at(T1, 60), { from: 'NAPPING', cause: 'idle' }));
+    const put = s.store.putHistory;
+    let failures = 1;
+    s.store.putHistory = async (entry) => {
+      if (entry.to === 'UNKNOWN' && failures-- > 0) throw new Error('Rate exceeded');
+      return put(entry);
+    };
+    await expect(s.ingest(checked(T2, [workload('b')]))).rejects.toThrow('Rate exceeded');
+    expect((await s.store.getWorkload(ACCOUNT, REGION, 'a'))?.state).toBe('ASLEEP');
+    await s.ingest(checked(T2, [workload('b')]));
+    expect(await s.store.getWorkload(ACCOUNT, REGION, 'a')).toBeNull();
+    expect((await history(s)).map((e) => [e.from, e.to, e.at])).toEqual([[null, 'AWAKE', T1], ['NAPPING', 'ASLEEP', at(T1, 60)], ['ASLEEP', 'UNKNOWN', T2]]);
+  });
+
+  it('a row\'s removal that fails after the entry brings the check back: the entry is there once, and the row goes', async () => {
+    const s = setup();
+    await s.ingest(checked(T1, [workload('a'), workload('b')]));
+    await s.ingest(change('ASLEEP', at(T1, 60), { from: 'NAPPING', cause: 'idle' }));
+    const remove = s.store.deleteWorkload;
+    let failures = 1;
+    s.store.deleteWorkload = async (summary, version) => {
+      if (failures-- > 0) throw new Error('InternalServerError');
+      return remove(summary, version);
+    };
+    await expect(s.ingest(checked(T2, [workload('b')]))).rejects.toThrow('InternalServerError');
+    await s.ingest(checked(T2, [workload('b')]));
+    expect(await s.ids()).toEqual(['b']);
+    expect((await history(s)).filter((e) => e.to === 'UNKNOWN').map((e) => [e.from, e.at])).toEqual([['ASLEEP', T2]]);
+  });
+
+  // A workload a whole check did not list and the next lists again, still asleep: its row's first entry is dated when its
+  // sleep began, where an entry is already, so nothing said its state after the unknown.
+  it('a workload listed again after its history ended gets its state back from the check that lists it', async () => {
+    const s = setup();
+    await s.ingest(checked(T1, [workload('a'), workload('b')]));
+    await s.ingest(change('ASLEEP', at(T1, 60), { from: 'NAPPING', cause: 'idle' }));
+    await s.ingest(checked(T2, [workload('b')]));
+    const t3 = at(T2, 300);
+    await s.ingest(checked(t3, [workload('a', 'ASLEEP', { stateAt: at(T1, 60) }), workload('b')]));
+    expect((await s.store.getWorkload(ACCOUNT, REGION, 'a'))?.state).toBe('ASLEEP');
+    expect((await history(s)).map((e) => [e.from, e.to, e.at, e.inferred ?? false])).toEqual([
+      [null, 'AWAKE', T1, true], ['NAPPING', 'ASLEEP', at(T1, 60), false], ['ASLEEP', 'UNKNOWN', T2, true], ['UNKNOWN', 'ASLEEP', t3, true],
+    ]);
+    // The same check again writes nothing more.
+    await s.ingest(checked(t3, [workload('a', 'ASLEEP', { stateAt: at(T1, 60) }), workload('b')]));
+    expect(await history(s)).toHaveLength(4);
+    // A state that began after the unknown is dated as the router says, as any first entry.
+    const other = setup();
+    await other.ingest(checked(T1, [workload('a', 'ASLEEP', { stateAt: at(T1, -600) }), workload('b')]));
+    await other.ingest(checked(T2, [workload('b')]));
+    await other.ingest(checked(t3, [workload('a', 'AWAKE', { stateAt: at(T2, 120) }), workload('b')]));
+    expect((await history(other)).map((e) => [e.from, e.to, e.at])).toEqual([[null, 'ASLEEP', at(T1, -600)], ['ASLEEP', 'UNKNOWN', T2], [null, 'AWAKE', at(T2, 120)]]);
+  });
+
   it('a workload no longer listed while it was awake leaves its history as it is', async () => {
     const s = setup();
     await s.ingest(checked(T1, [workload('a'), workload('b')]));

@@ -28,7 +28,7 @@ export interface RouterEvent {
 }
 
 export function createIngest({ store, now = Date.now, log }: {
-  store: Pick<FleetStore, 'getRouter' | 'putRouter' | 'readWorkload' | 'writeWorkload' | 'deleteWorkload' | 'routerWorkloads' | 'getWorkload' | 'getFailure' | 'putFailure' | 'deleteFailure' | 'putHistory'>;
+  store: Pick<FleetStore, 'getRouter' | 'putRouter' | 'readWorkload' | 'writeWorkload' | 'deleteWorkload' | 'routerWorkloads' | 'getWorkload' | 'getFailure' | 'putFailure' | 'deleteFailure' | 'putHistory' | 'historyBefore'>;
   now?: () => number;
   log?: { warn: (event: string, data: object) => void };
 }) {
@@ -62,13 +62,16 @@ export function createIngest({ store, now = Date.now, log }: {
         const unlisted = (w: WorkloadSummary) => (w.checkedAt ?? '') < checkedAt && (w.stateAt ?? '') < checkedAt;
         for (const w of (await store.routerWorkloads(account, region)).filter(unlisted)) {
           const read = await store.readWorkload(account, region, w.workloadId);
-          if (!read || !unlisted(read.summary) || !(await store.deleteWorkload(read.summary, read.version))) continue;
+          if (!read || !unlisted(read.summary)) continue;
           // Gone while it was down (a forced offboarding, its target group deleted asleep): no state change says so, and its last
           // entry would keep it asleep, its nap's items priced, up to its next onboarding. Its history ends here: unknown since.
+          // Written before the row goes: a write that fails brings the check back, which finds the row again (the entry is
+          // written once, being inferred). A row that then stays, changed meanwhile, has that entry before its change.
           const last = read.summary.state;
           if (last && last !== 'AWAKE' && last !== 'UNKNOWN') {
             await store.putHistory({ account, region, router: read.summary.router ?? own.name, workloadId: w.workloadId, from: last, to: 'UNKNOWN', at: checkedAt, inferred: true });
           }
+          if (!(await store.deleteWorkload(read.summary, read.version))) continue;
           // No longer managed (offboarded, or its target group gone): its failure leaves the index and its alert resolves.
           const failure = await store.getFailure(account, region, w.workloadId);
           if (failure) await store.deleteFailure(account, region, w.workloadId, failure.version);
@@ -108,7 +111,13 @@ export function createIngest({ store, now = Date.now, log }: {
     await syncFailure(before, summary, checkedAt);
     // The history (R8): its first entry, or a transition whose event was lost (or not in yet: it replaces this one).
     const base = { account, region, router, workloadId: summary.workloadId, to: summary.state ?? 'UNKNOWN', at: reported ?? checkedAt, inferred: true };
-    if (!before?.historySince) await store.putHistory({ ...base, from: null });
+    if (!before?.historySince) {
+      // Listed again after a check that did not list it ended its history (the unknown above), in a state that began before:
+      // its first entry would be where an entry is already, and nothing would say its state since. From this check on.
+      const ended = reported && reported < checkedAt ? await store.historyBefore(account, region, summary.workloadId, checkedAt) : null;
+      if (ended?.to === 'UNKNOWN' && ended.inferred && ended.at >= reported!) await store.putHistory({ ...base, from: 'UNKNOWN', at: checkedAt });
+      else await store.putHistory({ ...base, from: null });
+    }
     else if (before.state && before.state !== summary.state) await store.putHistory({ ...base, from: before.state });
   }
 

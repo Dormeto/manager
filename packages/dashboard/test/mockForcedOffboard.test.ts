@@ -52,16 +52,18 @@ describe('the demo\'s forced offboarding', () => {
     expect(((await mockApi('/workloads')) as { workloads: WorkloadSummary[] }).workloads.map((x) => x.workloadId)).not.toContain(w.workloadId);
   });
 
-  it('fails on an AWS workload that is waking, in the router\'s words: it stays, and nothing is said left down', async () => {
+  it('fails on an AWS workload that is waking, in the router\'s words: it stays, paused for the offboarding, and nothing is said left down', async () => {
     const { aws, current } = await fleet();
     const w = aws.find((x) => current.has(x.router) && x.state === 'ASLEEP')!;
     await mockApi(`/workloads/${w.router}/${w.workloadId}/wake`, { method: 'POST' });
     const { operation } = await post({ type: 'offboard', router: w.router, workloadId: w.workloadId, force: true });
     later(20_000);
     const done = await read(operation.id);
-    const words = `cannot offboard ${w.workloadId}: it is WAKING, try again once it is done`;
+    // The router paused it before it refused: the failure says so, as the engine does, and the workload shows that pause.
+    const words = `cannot offboard ${w.workloadId}: it is WAKING, try again once it is done; the workload stays paused (reason offboarding): never napped and its scheduled wakes held until it is resumed or offboarded again`;
     expect([done.status, done.error, done.steps.find((x) => x.name === 'offboard')]).toEqual(['failed', `offboard: ${words}`, expect.objectContaining({ status: 'failed', detail: words })]);
     expect('result' in done).toBe(false);
+    expect((await mockApi(`/workloads/${w.router}/${w.workloadId}`) as { pauses: { scope: string; reason: string; keepAsleep: boolean }[] }).pauses).toEqual([expect.objectContaining({ scope: 'workload', reason: 'offboarding', keepAsleep: true })]);
     expect(((await mockApi('/workloads')) as { workloads: WorkloadSummary[] }).workloads.map((x) => x.workloadId)).toContain(w.workloadId);
   });
 
@@ -80,10 +82,22 @@ describe('the demo\'s forced offboarding', () => {
     const vm = workloads.find((x) => x.workloadId === 'vm-demo')!;
     expect(vm.state).toBe('ASLEEP');
     const { operation } = await post({ type: 'offboard', router: vm.router, workloadId: 'vm-demo', force: true });
+    // What it left is the operation's from its offboard step on, as the engine keeps it: before the operation has ended, and so
+    // when a later step then fails.
+    const left = { left: [{ kind: 'instance', id: 'vm-demo', location: 'europe-west2-a' }, { kind: 'cloudsql-instance', id: 'orders-db' }] };
+    let during: Operation | undefined;
+    // A step takes 0.9 s at least and two follow the offboard: a look every 1.2 s falls between its end and the operation's.
+    for (let i = 0; i < 14 && !during; i += 1) {
+      later(1_200);
+      const op = await read(operation.id);
+      if (stepsOf(op).offboard === 'done' && op.status === 'running') during = op;
+      else expect('result' in op, `before its offboard step ended (${stepsOf(op).offboard})`).toBe(false);
+    }
+    expect(during?.result).toEqual(left);
     later(5 * 60_000);
     const done = await read(operation.id);
     expect(stepsOf(done)).toMatchObject({ pause: 'skipped', 'wait awake': 'skipped', offboard: 'done', untag: 'done', candidate: 'done' });
-    expect(done.result).toEqual({ left: [{ kind: 'instance', id: 'vm-demo', location: 'europe-west2-a' }, { kind: 'cloudsql-instance', id: 'orders-db' }] });
-    expect(done.steps.find((x) => x.name === 'offboard')!.detail).toBe('url map, waker backend service, workload configuration; left down: VM europe-west2-a/vm-demo, Cloud SQL instance orders-db');
-  });
+    expect(done.result).toEqual(left);
+    expect(done.steps.find((x) => x.name === 'offboard')!.detail).toBe('restore URL map, waker backend service, workload configuration; left down: VM europe-west2-a/vm-demo, Cloud SQL instance orders-db');
+  }, 20_000);
 });

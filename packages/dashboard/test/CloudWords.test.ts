@@ -507,6 +507,9 @@ describe('a workload\'s page in each cloud\'s words', () => {
   it('says what an offboarding and a wake do', async () => {
     expect(await confirmation(AWS, 'Offboard')).toContain('The workload is woken, then Dormeto removes what onboarding added: the waker from its rules, the waker target group, the tags. A workload written in Terraform is offboarded by removing its workload module.');
     expect(await confirmation(GOOGLE, 'Offboard')).toContain('The workload is woken, then Dormeto removes what onboarding added: its waker backend service, its routing in the URL map, the tags.');
+    // With the confirmation's force box ticked (WorkloadView.test.ts): the same removal, without the wake.
+    expect(cloudWords('aws').offboardingForced).toBe('The workload is not woken. Dormeto removes what onboarding added: the waker from its rules, the waker target group, the tags. A workload written in Terraform is offboarded by removing its workload module.');
+    expect(cloudWords('gcp').offboardingForced).toBe('The workload is not woken. Dormeto removes what onboarding added: its waker backend service, its routing in the URL map, the tags.');
     expect(await confirmation(AWS, 'Wake')).toContain('The backends start now; the route switches back to the application once a target is healthy.');
     expect(await confirmation(GOOGLE, 'Wake')).toContain('The backends start now; the route switches back to the application once its backend service\'s health check passes.');
   });

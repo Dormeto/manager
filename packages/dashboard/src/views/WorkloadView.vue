@@ -239,7 +239,7 @@ async function act(action: 'nap' | 'wake' | 'offboard') {
   if (action === 'offboard') {
     try {
       const { operation } = await api<{ operation: { id: string } }>('/operations', { method: 'POST', body: JSON.stringify({ type: 'offboard', router: props.router, workloadId: props.id, ...(forced ? { force: true } : {}) }) });
-      const what = forced ? 'the workload is not woken, its instrumentation is removed and its backends stay down' : 'the workload is woken, then its instrumentation removed';
+      const what = forced ? `the workload is not woken, its instrumentation is removed and its ${gke.value ? 'replicas are given back' : 'backends stay down'}` : 'the workload is woken, then its instrumentation removed';
       notice.value = { type: 'success', text: `Offboarding started (operation ${operation.id}): ${what}.`, operation: operation.id };
     } catch (err) {
       notice.value = { type: 'error', text: (err as Error).message };
@@ -744,11 +744,14 @@ const co2Up = useCountUp(() => energy.value?.co2Kg ?? 0);
       <v-card-text class="text-medium-emphasis">{{ confirm === 'nap'
         ? (standaloneKind ? `${!failedStandalone ? 'Its' : status?.failure?.step === 'nap' ? 'Its nap is tried again now: its' : 'Its wake is no longer retried: its'} backends stop, then ${words.standalone.databases}. Nothing wakes it on demand: a schedule, a person or ${words.standalone.startOutside} does.` : 'The route switches to the waker and the backends stop after the drain. The next request wakes the workload again.')
         : confirm === 'offboard'
-          ? words.offboarding
+          ? (force && status?.state !== 'AWAKE' ? words.offboardingForced : words.offboarding)
           : words.waking }}</v-card-text>
       <v-card-text v-if="confirm === 'offboard' && status && status.state !== 'AWAKE'" class="pt-0">
         <v-checkbox v-model="force" data-test="offboard-force" label="Do not wake it first (force)" density="compact" hide-details />
-        <div class="text-body-2 text-medium-emphasis">Its backends stay down: the operation names each one and what to put back.</div>
+        <!-- A Kubernetes workload (AWS's here: a GKE one is offboarded with the CLI) gets its replicas back from the router, the one thing a forced offboarding starts. -->
+        <div class="text-body-2 text-medium-emphasis">{{ gke
+          ? 'Its replicas are given back, so its pods start again; what else its nap stopped stays down, and the operation names it and what to put back.'
+          : 'Its backends stay down: the operation names each one and what to put back.' }}</div>
       </v-card-text>
       <v-card-actions class="px-4 pb-4">
         <v-spacer />

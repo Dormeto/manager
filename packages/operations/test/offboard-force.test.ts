@@ -43,10 +43,16 @@ const DATABASE = { kind: 'rds-instance', id: 'shop-db' };
 const STOPPED = ['instance i-0aaa is stopped: start it', 'RDS instance shop-db is stopped: start it'];
 const DONE = 'restore rules, waker target group, untag backends, workload configuration';
 const TOO_OLD = `router dmt-dev is older than ${FORCE_AND_FALLBACKS_ROUTER}: upgrade it to offboard with force`;
+// What a failed offboarding ends with when the router shows the workload paused for it: the router's own pause, which also
+// holds the scheduled wakes (`keepAsleep`), or the one the operation's pause step asked, which does not.
+const PAUSED = '; the workload stays paused (reason offboarding): never napped until it is resumed or offboarded again';
+const PAUSED_ASLEEP = '; the workload stays paused (reason offboarding): never napped and its scheduled wakes held until it is resumed or offboarded again';
 
 // A customer's shop, an instance behind a target group with a companion database, onboarded by the manager, then left as
 // `run` says (asleep, with what its nap recorded). `old`: a router from before the forced offboarding, which never reads `force`.
-async function setup({ run = {} as Json, old = false } = {}) {
+// `lost`: how many of the onboarder's offboard answers are lost on the way back (Lambda's ServiceUnavailableException once the
+// function has run), which the engine tries again.
+async function setup({ run = {} as Json, old = false, lost = 0 } = {}) {
   const r = router!;
   const a = r.fakeAccount();
   const tg: string = a.customer.targetGroup('shop-app', { targets: [{ Id: 'i-0aaa' }] });
@@ -54,18 +60,34 @@ async function setup({ run = {} as Json, old = false } = {}) {
   a.customer.database('rds-instance', 'shop-db');
   const rule: string = a.customer.rule(10, tg, { host: 'shop.example.com' });
   let now = T0;
+  const logs: [string, Json][] = [];
   const onboarding = r.createOnboarding({
     elbv2: a.elbv2, ec2: a.ec2, autoscaling: a.autoscaling, ecs: a.ecs, rds: a.rds, lambda: a.lambda, store: a.store,
     router: { name: 'dmt-dev', wakerFunctionName: 'dmt-dev-waker', wakerFunctionArn: r.WAKER_ARN },
-    now: () => now, sleep: async () => {}, log: { info() {}, warn() {}, error() {} },
+    now: () => now, sleep: async () => {}, log: { info: (event: string, data: Json) => { logs.push([event, data]); }, warn: (event: string, data: Json) => { logs.push([event, data]); }, error() {} },
   });
   await onboarding.onboard({ workloadId: 'shop', targetGroupArn: tg, databases: [DATABASE], by: 'ops' });
   a.items.set('shop/RUN', { state: 'ASLEEP', version: 3, holders: 0, wakeCount: 1, napBackends: JSON.stringify([INSTANCE, DATABASE]), ...run });
-  // The controller, as far as the offboarding reads it: the run's state, and a pause that wakes nothing here.
+  // The controller, as far as the offboarding reads it: the run's state, its backends as the router reads them then, its pause
+  // as the router shows it (lib/pauses.mjs's shownPause), and a pause that is written and wakes nothing here.
+  const faults = { statusAfterOffboard: false };
   const controller = (event: Json): Json => {
+    if (event.action === 'status' && faults.statusAfterOffboard && asked.some((x) => x.event.action === 'offboard')) throw new Error('Task timed out after 30.00 seconds');
+    const state = a.items.get('shop/RUN')?.state;
+    const up = state === 'AWAKE' ? 'running' : 'stopped';
+    const pause = a.items.get('shop/PAUSE');
     switch (event.action) {
-      case 'status': return { state: a.items.get('shop/RUN')?.state, name: 'Shop', source: 'manager', route: 'waker', issues: [], targetGroupArn: tg, rules: [{ arn: rule }], settings: { wakeTimeoutSeconds: 300 } };
-      case 'pause': return { pause: {}, woken: [] };
+      case 'status':
+        // As the controller answers a workload it no longer has.
+        if (!a.items.has('shop/CFG')) throw new Error(`no workload ${event.workloadId}`);
+        return {
+          state, name: 'Shop', source: 'manager', route: 'waker', issues: [], targetGroupArn: tg, rules: [{ arn: rule }], settings: { wakeTimeoutSeconds: 300 },
+          backends: [{ ...INSTANCE, status: up }, { ...DATABASE, status: up, companion: true }],
+          pauses: pause ? [{ scope: 'workload', by: pause.by, at: new Date(pause.at).toISOString(), reason: pause.reason, until: null, keepAsleep: pause.keepAsleep === true }] : [],
+        };
+      case 'pause':
+        a.items.set('shop/PAUSE', { by: event.by, at: now, reason: event.reason, keepAsleep: event.keepAsleep === true });
+        return { pause: {}, woken: [] };
       default: throw new Error(`unknown action: ${event.action}`);
     }
   };
@@ -75,15 +97,17 @@ async function setup({ run = {} as Json, old = false } = {}) {
     const fn = input.FunctionName.split(':').at(-1)!;
     const event = JSON.parse(Buffer.from(input.Payload).toString()) as Json;
     const { force: _force, ...unforced } = event;
+    let answer: Json;
     try {
-      const answer = fn.endsWith('-onboarder') ? await onboarding.act(old ? unforced : event) : controller(event);
+      answer = fn.endsWith('-onboarder') ? await onboarding.act(old ? unforced : event) : controller(event);
       asked.push({ fn, event, answer });
-      return { Payload: bytes(answer) };
     } catch (err) {
-      const answer = { errorType: (err as Error).name, errorMessage: (err as Error).message };
-      asked.push({ fn, event, answer });
-      return { Payload: bytes(answer), FunctionError: 'Unhandled' };
+      const failure = { errorType: (err as Error).name, errorMessage: (err as Error).message };
+      asked.push({ fn, event, answer: failure });
+      return { Payload: bytes(failure), FunctionError: 'Unhandled' };
     }
+    if (fn.endsWith('-onboarder') && event.action === 'offboard' && lost-- > 0) throw Object.assign(new Error('Service Unavailable'), { name: 'ServiceUnavailableException' });
+    return { Payload: bytes(answer) };
   });
   const records = createRecords({ dynamo: fakeDynamo(), table: 't', now: () => now });
   const candidate: Json = { id: tg, account: ACCOUNT, region: REGION, targetGroup: 'shop-app', targetGroupArn: tg, loadBalancer: 'shop', loadBalancerArn: r.LB, eligibility: 'managed', workloadId: 'shop', status: 'managed', history: [] };
@@ -111,8 +135,9 @@ async function setup({ run = {} as Json, old = false } = {}) {
     throw new Error('the operation never finished');
   }
   const actions = () => asked.map((x) => `${x.fn.split('-').at(-1)} ${x.event.action}`);
+  const onboarder = () => asked.filter((x) => x.fn.endsWith('-onboarder'));
   const steps = (op: { steps: { name: string; status: string; detail?: string }[] }) => op.steps.map((x) => [x.name, x.status, x.detail]);
-  return { a, tg, asked, actions, offboard, steps, candidate };
+  return { a, tg, asked, actions, onboarder, offboard, steps, candidate, logs, faults };
 }
 
 describe.skipIf(!router)('a forced offboarding on AWS', () => {
@@ -127,6 +152,8 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
     ]);
     expect(s.actions()).toEqual(['controller status', 'onboarder offboard']);
     expect(s.asked.at(-1)!.event).toEqual({ action: 'offboard', workloadId: 'shop', by: 'ops@example.com', force: true, refusals: true });
+    // The router's log line names what it left, as the operation says when its answer is lost.
+    expect(s.logs.find(([event]) => event === 'Offboarded')![1]).toMatchObject({ force: true, left: ['instance i-0aaa', 'RDS instance shop-db'] });
     expect(op.result).toEqual({ left: [INSTANCE, DATABASE], notGivenBack: STOPPED });
     // The router no longer has it, and its candidate can be onboarded again.
     expect([...s.a.items.keys()]).toEqual([]);
@@ -154,7 +181,7 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
     const { op } = await s.offboard();
     expect(s.steps(op).slice(3, 6)).toEqual([['pause', 'done', undefined], ['wait awake', 'done', undefined], ['offboard', 'done', DONE]]);
     expect(s.actions()).toEqual(['controller status', 'controller pause', 'controller status', 'onboarder offboard']);
-    expect(s.asked.at(-1)!.event.force).toBe(true);
+    expect(s.onboarder().at(-1)!.event.force).toBe(true);
     expect('result' in op).toBe(false);
   });
 
@@ -163,9 +190,11 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
       const s = await setup({ run: { state } });
       const { result, op } = await s.offboard();
       const words = `cannot offboard shop: it is ${state}, try again once it is done`;
-      expect([result.status, op.error], state).toEqual(['failed', `offboard: ${words}`]);
-      expect(op.steps.find((x) => x.name === 'offboard'), state).toMatchObject({ status: 'failed', detail: words, attempts: 1 });
-      expect(s.asked.at(-1)!.answer, state).toEqual({ refused: { code: 'conflict', message: words } });
+      // The router paused it before it refused: the failure says so, since nothing else in the manager does.
+      expect([result.status, op.error], state).toEqual(['failed', `offboard: ${words}${PAUSED_ASLEEP}`]);
+      expect(op.steps.find((x) => x.name === 'offboard'), state).toMatchObject({ status: 'failed', detail: `${words}${PAUSED_ASLEEP}`, attempts: 1 });
+      expect(s.onboarder().at(-1)!.answer, state).toEqual({ refused: { code: 'conflict', message: words } });
+      expect(s.actions().slice(-2), state).toEqual(['onboarder offboard', 'controller status']);
       expect(['result' in op, s.a.items.has('shop/CFG'), s.candidate.eligibility], state).toEqual([false, true, 'managed']);
     }
   });
@@ -183,11 +212,11 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
     const { result, op } = await s.offboard();
     const words = 'offboard of shop incomplete: workload configuration: kept, it is WAKING: a wake started while it was offboarded; done already: restore rules, waker target group, untag backends; '
       + 'offboard it again once it is done, which finishes it';
-    expect([result.status, op.error]).toEqual(['failed', `offboard: ${words}`]);
+    expect([result.status, op.error]).toEqual(['failed', `offboard: ${words}${PAUSED_ASLEEP}`]);
     const step = op.steps.find((x) => x.name === 'offboard')!;
-    expect([step.status, step.detail, step.attempts, step.retries]).toEqual(['failed', words, 1, undefined]);
+    expect([step.status, step.detail, step.attempts, step.retries]).toEqual(['failed', `${words}${PAUSED_ASLEEP}`, 1, undefined]);
     expect(s.actions().filter((x) => x === 'onboarder offboard')).toHaveLength(1);
-    expect(s.asked.at(-1)!.answer).toMatchObject({ errorMessage: words });
+    expect(s.onboarder().at(-1)!.answer).toMatchObject({ errorMessage: words });
     expect(['result' in op, s.a.items.has('shop/CFG'), s.candidate.eligibility, op.holds]).toEqual([false, true, 'managed', { locks: [], slots: [] }]);
     // The wake ended: the same request again finds it awake, pauses it and finishes what is left.
     s.a.elbv2.deleteTargetGroup = remove;
@@ -197,11 +226,54 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
     expect([[...s.a.items.keys()], s.candidate.eligibility]).toEqual([[], 'eligible']);
   });
 
+  // The step can run again once the router has offboarded: the workflow's retry of the function, an invoke error after the
+  // function ran, an operation that could not be saved. The router then answers that nothing was left to do, and names nothing.
+  it('an answer lost after the router offboarded: the step, tried again, does not look as if nothing was left down', async () => {
+    const s = await setup({ lost: 1 });
+    const { result, op } = await s.offboard();
+    const sentence = 'router dmt-dev had already offboarded shop when this step asked (an earlier attempt of this step whose answer was lost, or someone else since the locate), '
+      + 'so what it left down was not answered again: the router\'s log line Offboarded names it; at the locate it was ASLEEP, its backends: instance i-0aaa (stopped), RDS instance shop-db (stopped)';
+    expect(result).toEqual({ done: true, status: 'succeeded' });
+    expect(s.onboarder().map((x) => [x.event.action, 'left' in x.answer, (x.answer.steps as Json[]).some((step) => step.status === 'done')])).toEqual([['offboard', true, true], ['offboard', false, false]]);
+    expect(op.result).toEqual({ notGivenBack: [sentence] });
+    expect(op.steps.find((x) => x.name === 'offboard')).toMatchObject({ status: 'done', detail: sentence, retries: 1 });
+    expect(s.logs.find(([event]) => event === 'Offboarded')![1]).toMatchObject({ left: ['instance i-0aaa', 'RDS instance shop-db'] });
+    expect(s.candidate.eligibility).toBe('eligible');
+  });
+
+  it('a workload a wake brought up between the locate and the offboard has nothing left down, and no such sentence', async () => {
+    const s = await setup();
+    const read = s.a.store.getConfig;
+    // The wake ends just as the router is asked (its configuration is its first read).
+    s.a.store.getConfig = async (id: string) => {
+      s.a.items.get('shop/RUN').state = 'AWAKE';
+      return read(id);
+    };
+    const { op } = await s.offboard();
+    expect([op.status, 'result' in op, op.steps.find((x) => x.name === 'offboard')!.detail]).toEqual(['succeeded', false, DONE]);
+  });
+
+  it('a failure with no pause to read says nothing of one: the onboarder failed before it paused, or the status cannot be read', async () => {
+    // The onboarder fails at its first read, before its pause: the status is read, and shows none.
+    const s = await setup();
+    s.a.store.getConfig = async () => { throw Object.assign(new Error('User is not authorized to perform: dynamodb:GetItem'), { name: 'AccessDeniedException' }); };
+    const { op } = await s.offboard();
+    expect(op.error).toBe('offboard: User is not authorized to perform: dynamodb:GetItem');
+    expect(s.actions().slice(-2)).toEqual(['onboarder offboard', 'controller status']);
+    // A status that cannot be read after the failure changes nothing of it: the router's words, alone.
+    const unread = await setup({ run: { state: 'WAKING' } });
+    unread.faults.statusAfterOffboard = true;
+    const failed = await unread.offboard();
+    expect(failed.op.error).toBe('offboard: cannot offboard shop: it is WAKING, try again once it is done');
+    expect(failed.op.steps.find((x) => x.name === 'offboard')).toMatchObject({ status: 'failed', detail: 'cannot offboard shop: it is WAKING, try again once it is done', attempts: 1 });
+  });
+
   it('a router from before the forced offboarding answers "wake it first": the step names the upgrade it needs', async () => {
     const s = await setup({ old: true });
     const { op } = await s.offboard();
-    expect(s.asked.at(-1)!.answer).toEqual({ refused: { code: 'conflict', message: 'cannot offboard shop: it is ASLEEP, wake it first' } });
-    expect(op.error).toBe(`offboard: ${TOO_OLD}`);
+    expect(s.onboarder().at(-1)!.answer).toEqual({ refused: { code: 'conflict', message: 'cannot offboard shop: it is ASLEEP, wake it first' } });
+    expect(op.error).toBe(`offboard: ${TOO_OLD}${PAUSED_ASLEEP}`);
+    expect(op.steps.find((x) => x.name === 'offboard')!.detail).toBe(`${TOO_OLD}${PAUSED_ASLEEP}`);
     expect(s.a.items.has('shop/CFG')).toBe(true);
   });
 
@@ -219,6 +291,7 @@ describe.skipIf(!router)('a forced offboarding on AWS', () => {
     const { op } = await s.offboard({});
     expect(s.actions().slice(0, 3)).toEqual(['controller status', 'controller pause', 'controller status']);
     expect(s.actions()).not.toContain('onboarder offboard');
-    expect(op.error).toBe('wait awake: still FAILED after the wake timeout; fix that and try again, or offboard with force, which leaves its backends down');
+    // The pause its own step asked stays: said in the same words, without the wakes it does not hold.
+    expect(op.error).toBe(`wait awake: still FAILED after the wake timeout; fix that and try again, or offboard with force, which leaves its backends down${PAUSED}`);
   });
 });
